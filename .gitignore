@@ -1,0 +1,12 @@
+# Python / build caches
+__pycache__/
+*.py[cod]
+.venv/
+build/
+*.spec
+
+# PyInstaller output (distributed via GitHub Releases)
+dist/
+
+# Runtime data (question banks, progress, WebView2 cache)
+data/
