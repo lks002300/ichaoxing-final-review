@@ -360,30 +360,44 @@
       const raw = localStorage.getItem('ichaoxing.materialPane');
       if (raw) {
         const p = JSON.parse(raw);
-        return { width: clamp(Number(p.width) || 40, 22, 65), collapsed: !!p.collapsed };
+        return {
+          width: clamp(Number(p.width) || 40, 22, 65),
+          collapsed: !!p.collapsed,
+          subjective: !!p.subjective,
+        };
       }
     } catch (e) { /* storage unavailable */ }
-    return { width: 40, collapsed: false };
+    return { width: 40, collapsed: false, subjective: false };
   }
   function saveMaterialPanePrefs() {
     try { localStorage.setItem('ichaoxing.materialPane', JSON.stringify(App.materialPane)); } catch (e) { /* ignore */ }
   }
-  function compositeLayout(q, bodyHtml) {
+  function hasStemSidebar(q) {
+    return isComposite(q) || q.kind === 'subjective';
+  }
+  function stemSidebarOn(isComp) {
+    if (!App.materialPane) App.materialPane = loadMaterialPanePrefs();
+    return isComp ? !App.materialPane.collapsed : !!App.materialPane.subjective;
+  }
+  function stemSidebarLayout(q, bodyHtml) {
+    const isComp = isComposite(q);
+    const kind = isComp ? 'composite' : 'subjective';
     if (!App.materialPane) App.materialPane = loadMaterialPanePrefs();
     const mp = App.materialPane;
-    if (mp.collapsed) {
-      return `<div class="composite-layout collapsed">
-        <div class="sub-pane">
-          <button type="button" class="btn btn-ghost btn-sm material-expand" data-action="material-toggle">${icon('book')}展开阅读材料</button>
-          ${bodyHtml}
-        </div>
+    const expandLabel = isComp ? '侧边栏显示材料' : '侧边栏显示题目';
+    const title = isComp ? '阅读材料' : '题目';
+    if (!stemSidebarOn(isComp)) {
+      return `<div class="sidebar-off">
+        <button type="button" class="btn btn-ghost btn-sm material-expand" data-action="sidebar-toggle" data-kind="${kind}" title="把题目放到左侧侧边栏">${icon('book')}${expandLabel}</button>
+        <div class="q-stem">${stemInner(q)}</div>
+        ${bodyHtml}
       </div>`;
     }
     return `<div class="composite-layout" style="--material-w:${mp.width}%">
       <aside class="material-pane">
         <div class="material-head">
-          <span class="material-title">阅读材料</span>
-          <button type="button" class="material-close" data-action="material-toggle" title="收起阅读材料">${icon('chevronLeft')}收起</button>
+          <span class="material-title">${title}</span>
+          <button type="button" class="material-close" data-action="sidebar-toggle" data-kind="${kind}" title="取消侧边栏，把题目放回作答区上方">${icon('chevronLeft')}取消侧边栏</button>
         </div>
         <div class="material-scroll">${renderStem(q, 'material-body')}</div>
       </aside>
@@ -1353,7 +1367,8 @@
       <div class="auto-save-hint">答题进度自动保存</div>
     </div>`;
 
-    return `<div class="focus-wrap${composite ? ' wide' : ''}">
+    const sideCapable = hasStemSidebar(q);
+    return `<div class="focus-wrap${sideCapable ? ' wide' : ''}">
       <div class="focus-top">
         <button type="button" class="btn btn-ghost btn-sm" data-action="${isWrong ? 'wrong-practice-exit' : 'study-exit'}">${icon('chevronLeft')}${isWrong ? '退出刷题' : '退出背题'}</button>
         <div class="focus-title-wrap">
@@ -1369,8 +1384,8 @@
       <div class="focus-grid">
         <div class="card question-card${composite ? ' composite-card' : ''}" id="study-card">
           <div class="q-meta">${typeBadge(q.type)}${scoreBadge}<span class="q-no">第 ${idx + 1} 题</span></div>
-          ${composite
-            ? compositeLayout(q, `${answerArea}${resultArea}`)
+          ${sideCapable
+            ? stemSidebarLayout(q, `${answerArea}${resultArea}`)
             : `<div class="q-stem">${stemInner(q)}</div>${answerArea}${resultArea}`}
           <div class="card-actions">
             <div class="ca-left">${prevBtn}</div>
@@ -1928,7 +1943,8 @@
     const rightBtn = isLast
       ? `<button type="button" class="btn btn-primary btn-lg" data-action="exam-submit">${icon('check')}交卷</button>`
       : `<button type="button" class="btn btn-primary" data-action="exam-next">下一题 ${icon('chevronRight')}</button>`;
-    return `<div class="focus-wrap${isComposite(q) ? ' wide' : ''}">
+    const sideCapable = hasStemSidebar(q);
+    return `<div class="focus-wrap${sideCapable ? ' wide' : ''}">
       <div class="focus-top">
         <button type="button" class="btn btn-ghost btn-sm" data-action="exam-exit">${icon('chevronLeft')}保存并退出</button>
         <div class="focus-title-wrap">
@@ -1940,8 +1956,8 @@
       <div class="focus-grid">
         <div class="card question-card exam-card${isComposite(q) ? ' composite-card' : ''}">
           <div class="q-meta">${typeBadge(q.type)}${scoreBadge}${exam.bankIds.length > 1 ? `<span class="badge badge-soft">${esc(item.bankName)}</span>` : ''}<span class="q-no">第 ${idx + 1} / ${exam.items.length} 题</span></div>
-          ${isComposite(q)
-            ? compositeLayout(q, answerArea)
+          ${sideCapable
+            ? stemSidebarLayout(q, answerArea)
             : `<div class="q-stem">${stemInner(q)}</div>${answerArea}`}
           <div class="card-actions">
             <div class="ca-left"><button type="button" class="btn btn-ghost" data-action="exam-prev" ${idx === 0 ? 'disabled' : ''}>${icon('chevronLeft')}上一题</button></div>
@@ -2887,9 +2903,10 @@
 
       // study
       case 'study-exit': await go('bank'); break;
-      case 'material-toggle':
+      case 'sidebar-toggle':
         if (!App.materialPane) App.materialPane = loadMaterialPanePrefs();
-        App.materialPane.collapsed = !App.materialPane.collapsed;
+        if (data.kind === 'composite') App.materialPane.collapsed = !App.materialPane.collapsed;
+        else App.materialPane.subjective = !App.materialPane.subjective;
         saveMaterialPanePrefs();
         render();
         break;
