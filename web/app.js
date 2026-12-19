@@ -1353,7 +1353,7 @@
       <div class="auto-save-hint">答题进度自动保存</div>
     </div>`;
 
-    return `<div class="focus-wrap">
+    return `<div class="focus-wrap${composite ? ' wide' : ''}">
       <div class="focus-top">
         <button type="button" class="btn btn-ghost btn-sm" data-action="${isWrong ? 'wrong-practice-exit' : 'study-exit'}">${icon('chevronLeft')}${isWrong ? '退出刷题' : '退出背题'}</button>
         <div class="focus-title-wrap">
@@ -1928,7 +1928,7 @@
     const rightBtn = isLast
       ? `<button type="button" class="btn btn-primary btn-lg" data-action="exam-submit">${icon('check')}交卷</button>`
       : `<button type="button" class="btn btn-primary" data-action="exam-next">下一题 ${icon('chevronRight')}</button>`;
-    return `<div class="focus-wrap">
+    return `<div class="focus-wrap${isComposite(q) ? ' wide' : ''}">
       <div class="focus-top">
         <button type="button" class="btn btn-ghost btn-sm" data-action="exam-exit">${icon('chevronLeft')}保存并退出</button>
         <div class="focus-title-wrap">

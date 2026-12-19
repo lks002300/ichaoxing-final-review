@@ -881,3 +881,10 @@ body.resizing-pane, body.resizing-pane * { user-select: none !important; cursor:
   .material-pane { position: static; flex-basis: auto; width: 100%; max-width: none; min-width: 0; max-height: none; }
   .material-scroll { max-height: 46vh; }
 }
+
+/* composite views use the full available width (no centered narrow column) */
+.focus-wrap.wide { max-width: none; width: 100%; margin: 0; }
+.focus-wrap.wide .question-card.composite-card { width: 100%; }
+@media (min-width: 1500px) {
+  .focus-wrap.wide .focus-grid { grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; }
+}
