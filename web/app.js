@@ -355,12 +355,39 @@
   function renderStem(q, cls) {
     return `<div class="${cls || 'stem-wrap'}">${stemInner(q)}</div>`;
   }
+  function loadMaterialPanePrefs() {
+    try {
+      const raw = localStorage.getItem('ichaoxing.materialPane');
+      if (raw) {
+        const p = JSON.parse(raw);
+        return { width: clamp(Number(p.width) || 40, 22, 65), collapsed: !!p.collapsed };
+      }
+    } catch (e) { /* storage unavailable */ }
+    return { width: 40, collapsed: false };
+  }
+  function saveMaterialPanePrefs() {
+    try { localStorage.setItem('ichaoxing.materialPane', JSON.stringify(App.materialPane)); } catch (e) { /* ignore */ }
+  }
   function compositeLayout(q, bodyHtml) {
-    return `<div class="composite-layout">
+    if (!App.materialPane) App.materialPane = loadMaterialPanePrefs();
+    const mp = App.materialPane;
+    if (mp.collapsed) {
+      return `<div class="composite-layout collapsed">
+        <div class="sub-pane">
+          <button type="button" class="btn btn-ghost btn-sm material-expand" data-action="material-toggle">${icon('book')}展开阅读材料</button>
+          ${bodyHtml}
+        </div>
+      </div>`;
+    }
+    return `<div class="composite-layout" style="--material-w:${mp.width}%">
       <aside class="material-pane">
-        <div class="material-title">阅读材料</div>
-        ${renderStem(q, 'material-body')}
+        <div class="material-head">
+          <span class="material-title">阅读材料</span>
+          <button type="button" class="material-close" data-action="material-toggle" title="收起阅读材料">${icon('chevronLeft')}收起</button>
+        </div>
+        <div class="material-scroll">${renderStem(q, 'material-body')}</div>
       </aside>
+      <div class="pane-resizer" data-resizer title="拖动调整宽度"></div>
       <div class="sub-pane">${bodyHtml}</div>
     </div>`;
   }
@@ -2860,6 +2887,12 @@
 
       // study
       case 'study-exit': await go('bank'); break;
+      case 'material-toggle':
+        if (!App.materialPane) App.materialPane = loadMaterialPanePrefs();
+        App.materialPane.collapsed = !App.materialPane.collapsed;
+        saveMaterialPanePrefs();
+        render();
+        break;
       case 'study-option': onStudyOption(data.orig, data.sub === undefined ? null : Number(data.sub)); break;
       case 'study-confirm': await studyConfirm(); break;
       case 'study-prev': {
@@ -3080,6 +3113,29 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && App.modal.ctx) { closeModal(); return; }
       handleStudyShortcut(e);
+    });
+    document.addEventListener('mousedown', (e) => {
+      const handle = e.target.closest ? e.target.closest('.pane-resizer') : null;
+      if (!handle) return;
+      const layout = handle.closest('.composite-layout');
+      if (!layout) return;
+      e.preventDefault();
+      if (!App.materialPane) App.materialPane = loadMaterialPanePrefs();
+      const rect = layout.getBoundingClientRect();
+      document.body.classList.add('resizing-pane');
+      const onMove = (ev) => {
+        const pct = clamp(((ev.clientX - rect.left) / rect.width) * 100, 22, 65);
+        layout.style.setProperty('--material-w', pct.toFixed(2) + '%');
+        App.materialPane.width = Math.round(pct * 10) / 10;
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        document.body.classList.remove('resizing-pane');
+        saveMaterialPanePrefs();
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
     });
     const modalRoot = $('#modal-root');
     if (modalRoot) {
