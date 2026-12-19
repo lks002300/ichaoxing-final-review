@@ -888,3 +888,12 @@ body.resizing-pane, body.resizing-pane * { user-select: none !important; cursor:
 @media (min-width: 1500px) {
   .focus-wrap.wide .focus-grid { grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; }
 }
+
+/* long-text auto wrapping for HTML/plain stems and options */
+.stem-plain { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.stem-html { white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.stem-html p { white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.stem-html pre { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.material-body .stem-plain { white-space: pre-wrap; }
+.opt-html { white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+.opt-html p, .opt-text p { display: inline; margin: 0; }

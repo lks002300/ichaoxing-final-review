@@ -272,7 +272,7 @@
     const order = validOrder ? optionOrder : keys;
     return order.map((origKey, i) => {
       const o = optionByKey(q, origKey);
-      return { displayKey: LETTERS[i], origKey, text: o ? o.text : '' };
+      return { displayKey: LETTERS[i], origKey, text: o ? o.text : '', textHtml: o && o.textHtml ? o.textHtml : '' };
     });
   }
   function correctAnswerText(q, optionOrder) {
@@ -327,7 +327,7 @@
         cls += ' is-wrong';
         mark = `<span class="opt-mark">${icon('x')}你的选择</span>`;
       }
-      return `<div class="${cls}"><span class="opt-key">${esc(o.key)}</span><span class="opt-text">${esc(o.text)}</span>${mark}</div>`;
+      return `<div class="${cls}"><span class="opt-key">${esc(o.key)}</span><span class="opt-text">${optHtml(o)}</span>${mark}</div>`;
     }).join('')}</div>`;
   }
   function isComposite(q) {
@@ -350,7 +350,11 @@
   }
   function stemInner(q) {
     const html = q && typeof q.stemHtml === 'string' ? q.stemHtml.trim() : '';
-    return html ? `<div class="stem-html">${safeHtml(html)}</div>` : esc((q && q.stem) || '');
+    return html ? `<div class="stem-html">${safeHtml(html)}</div>` : `<div class="stem-plain">${esc((q && q.stem) || '')}</div>`;
+  }
+  function optHtml(o) {
+    const html = o && typeof o.textHtml === 'string' ? o.textHtml.trim() : '';
+    return html ? `<span class="opt-html">${safeHtml(html)}</span>` : esc((o && o.text) || '');
   }
   function renderStem(q, cls) {
     return `<div class="${cls || 'stem-wrap'}">${stemInner(q)}</div>`;
@@ -1160,7 +1164,7 @@
         const isMulti = ot === 'multiple';
         area = `<div class="opt-list">${displayOptions(sub).map((d) => {
           const sel = (subInput.selected || []).includes(d.origKey);
-          return `<div class="opt-row${isMulti ? ' multi' : ''}${sel ? ' selected' : ''}" data-action="study-option" data-sub="${si}" data-orig="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span></div>`;
+          return `<div class="opt-row${isMulti ? ' multi' : ''}${sel ? ' selected' : ''}" data-action="study-option" data-sub="${si}" data-orig="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${optHtml(d)}</span></div>`;
         }).join('')}</div>`;
       } else if (ot === 'fill') {
         const blanks = (sub.answer || []).length;
@@ -1192,7 +1196,7 @@
           let mark = '';
           if (isCorrect) { cls += ' is-correct'; mark = `<span class="opt-mark">${icon('check')}正确答案</span>`; }
           else if (isChosen) { cls += ' is-wrong'; mark = `<span class="opt-mark">${icon('x')}你的选择</span>`; }
-          return `<div class="${cls}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span>${mark}</div>`;
+          return `<div class="${cls}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${optHtml(d)}</span>${mark}</div>`;
         }).join('')}</div>`;
       } else if (ot === 'fill') {
         const blanks = (sub.answer || []).length;
@@ -1258,7 +1262,7 @@
         } else if (selected.includes(d.origKey)) {
           cls += ' selected';
         }
-        return `<div class="${cls}" ${confirmed ? '' : 'data-action="study-option"'} data-orig="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span>${mark}</div>`;
+        return `<div class="${cls}" ${confirmed ? '' : 'data-action="study-option"'} data-orig="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${optHtml(d)}</span>${mark}</div>`;
       }).join('')}</div>`;
     } else if (ot === 'fill') {
       const blanks = (q.answer || []).length;
@@ -1903,7 +1907,7 @@
       let area = '';
       if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
         const isMulti = ot === 'multiple';
-        area = `<div class="opt-list">${displayOptions(sub).map((d) => `<div class="opt-row${isMulti ? ' multi' : ''}${subVal.includes(d.origKey) ? ' selected' : ''}" data-action="exam-option" data-sub="${si}" data-key="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span></div>`).join('')}</div>`;
+        area = `<div class="opt-list">${displayOptions(sub).map((d) => `<div class="opt-row${isMulti ? ' multi' : ''}${subVal.includes(d.origKey) ? ' selected' : ''}" data-action="exam-option" data-sub="${si}" data-key="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${optHtml(d)}</span></div>`).join('')}</div>`;
       } else if (ot === 'fill') {
         const blanks = (sub.answer || []).length;
         area = `<div class="fill-list">${Array.from({ length: blanks }, (_, i) => `<div class="fill-row"><span class="fill-label">${blanks > 1 ? `第 ${i + 1} 空` : '答案'}</span><input class="text-input" data-input="exam-fill" data-sub="${si}" data-idx="${i}" value="${esc(subVal[i] || '')}" placeholder="请输入答案" autocomplete="off"></div>`).join('')}</div>`;
@@ -1927,7 +1931,7 @@
     } else if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
       const isMulti = ot === 'multiple';
       const selected = val;
-      answerArea = `<div class="opt-list">${displayOptions(q).map((d) => `<div class="opt-row${isMulti ? ' multi' : ''}${selected.includes(d.origKey) ? ' selected' : ''}" data-action="exam-option" data-key="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span></div>`).join('')}</div>`;
+      answerArea = `<div class="opt-list">${displayOptions(q).map((d) => `<div class="opt-row${isMulti ? ' multi' : ''}${selected.includes(d.origKey) ? ' selected' : ''}" data-action="exam-option" data-key="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${optHtml(d)}</span></div>`).join('')}</div>`;
     } else if (ot === 'fill') {
       const blanks = (q.answer || []).length;
       answerArea = `<div class="fill-list">${Array.from({ length: blanks }, (_, i) => `<div class="fill-row"><span class="fill-label">${blanks > 1 ? `第 ${i + 1} 空` : '答案'}</span><input class="text-input" data-input="exam-fill" data-idx="${i}" value="${esc(val[i] || '')}" placeholder="请输入答案" autocomplete="off"></div>`).join('')}</div>`;
@@ -2241,14 +2245,14 @@
         if (isComposite(q)) {
           return `<div class="wrong-review-item">
             <div class="wri-head">${typeBadge(q.type)}${exam.bankIds.length > 1 ? `<span class="badge badge-soft">${esc(item.bankName)}</span>` : ''}${answered ? '' : '<span class="badge badge-amber">未作答</span>'}</div>
-            <div class="wri-stem">${esc(q.stem)}</div>
+            <div class="wri-stem">${stemInner(q)}</div>
             ${compositeSubsStaticHtml(q, exam.answers[item.key])}
             ${q.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>` : ''}
           </div>`;
         }
         return `<div class="wrong-review-item">
           <div class="wri-head">${typeBadge(q.type)}${exam.bankIds.length > 1 ? `<span class="badge badge-soft">${esc(item.bankName)}</span>` : ''}${answered ? '' : '<span class="badge badge-amber">未作答</span>'}</div>
-          <div class="wri-stem">${esc(q.stem)}</div>
+          <div class="wri-stem">${stemInner(q)}</div>
           ${staticOptionsHtml(q, val, true)}
           <div class="wri-answer-line">
             <span>你的答案：<span class="bad">${esc(userAnswerText(q, val))}</span></span>
@@ -2454,7 +2458,7 @@
           <button type="button" class="btn btn-ghost btn-sm" data-action="wrong-delete" data-id="${e.id}" style="color:var(--red)">${icon('trash')}删除</button>
         </div>
       </div>
-      <div class="wrong-stem ${expanded ? '' : 'clamped'}">${esc(q.stem)}</div>
+      <div class="wrong-stem ${expanded ? '' : 'clamped'}">${stemInner(q)}</div>
       ${e.note ? `<div class="wrong-note">${icon('note')}<b>笔记</b><span>${esc(e.note)}</span></div>` : ''}
       ${detail}
     </div>`;
