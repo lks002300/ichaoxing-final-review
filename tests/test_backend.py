@@ -257,6 +257,27 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(result["correct"], 1)
             self.assertEqual(result["wrong"], 0)
 
+    def test_rich_html_stem_and_options(self):
+        html = """<html><body>
+        <div class="questionLi" data="c1">
+          <h3 class="mark_name">1. <span class="colorShallow">(单选题, 2.0 分)</span>
+            <span class="qtContent"><p onclick="evil()"><strong><span style="color:red">HTML题干</span></strong><script>alert(1)</script>文本</p></span>
+          </h3>
+          <ul class="mark_letter qtDetail">
+            <li>A. <span style="color:rgb(192,0,0);font-family:Consolas">代码选项</span></li>
+            <li>B. <strong>加粗选项</strong></li>
+          </ul>
+          <span class="rightAnswerContent">A</span>
+        </div></body></html>"""
+        q = parse_html(html)["questions"][0]
+        self.assertEqual(q["stemHtml"], '<p><strong><span style="color:red">HTML题干</span></strong>文本</p>')
+        self.assertNotIn("onclick", q["stemHtml"])
+        self.assertNotIn("script", q["stemHtml"])
+        self.assertEqual(q["options"][0]["text"], "代码选项")
+        self.assertEqual(q["options"][0]["textHtml"], '<span style="color:rgb(192,0,0);font-family:Consolas">代码选项</span>')
+        self.assertEqual(q["options"][1]["textHtml"], "<strong>加粗选项</strong>")
+        self.assertEqual(q["answer"], ["A"])
+
     def test_missing_type_inferred(self):
         html = "<html><body>" + q_block("", "多选题无类型", ["A. 甲", "B. 乙", "C. 丙"], "AB", "x1") + "</body></html>"
         q = parse_html(html)["questions"][0]

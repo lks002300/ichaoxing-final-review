@@ -136,6 +136,20 @@ def sanitize_html(el) -> str:
     return _serialize_children(el)
 
 
+def _strip_leading_tree(root, patterns: tuple[str, ...]) -> None:
+    """Remove a leading prefix (e.g. option letter or question number) from the first text node."""
+    for node in root.iter():
+        if not isinstance(node.tag, str):
+            continue
+        if node.text and node.text.strip():
+            for pat in patterns:
+                new = re.sub(pat, "", node.text, count=1)
+                if new != node.text:
+                    node.text = new
+                    return
+            return
+
+
 def decode_html_bytes(data: bytes) -> str:
     if data.startswith(b"\xef\xbb\xbf"):
         return data.decode("utf-8-sig", errors="replace")
@@ -248,7 +262,13 @@ def _extract_options(node) -> list[dict]:
         if m and len(text) > m.end():
             text = text[m.end():].strip()
         if text:
-            options.append({"key": _LETTERS[len(options)], "text": text})
+            clone = lxml.html.fromstring(lxml.html.tostring(li, encoding="unicode"))
+            _strip_leading_tree(clone, (r"^\s*[A-Za-z]\s*[\.、．\)）:：]\s*", r"^\s*[A-Za-z]\s+"))
+            options.append({
+                "key": _LETTERS[len(options)],
+                "text": text,
+                "textHtml": sanitize_html(clone).strip(),
+            })
     return options
 
 
@@ -326,6 +346,8 @@ def _extract_question(
         for sh in clone.xpath(f".//span[{_cls('colorShallow')}]"):
             sh.drop_tree()
         stem = re.sub(r"^\s*\d+\s*[\.、．]?\s*", "", extract_text(clone))
+        _strip_leading_tree(clone, (r"^\s*\d+\s*[\.、．]?\s*",))
+        stem_html = sanitize_html(clone).strip()
     else:
         stem = ""
     if not stem:

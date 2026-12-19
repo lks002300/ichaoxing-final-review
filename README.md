@@ -260,7 +260,7 @@ ichaoxing期末复习/
 │  ├─ app.js              前端交互逻辑（含快捷键、自动下一题）
 │  └─ tutorial/           「如何获取题库包？」教程配图 step1~step4.png
 ├─ assets/                应用图标
-├─ tests/test_backend.py  后端单元测试（30 项）
+├─ tests/test_backend.py  后端单元测试（31 项）
 ├─ build.ps1 / requirements.txt
 ├─ 使用说明.txt            随程序分发的简明使用说明
 ├─ 报错就运行这个再试试.bat  随程序分发：解除下载文件的“来自互联网”锁定（修复启动报错/闪退）
