@@ -18,4 +18,5 @@ if (Test-Path "dist") { Remove-Item "dist" -Recurse -Force }
     app.py
 
 Copy-Item "使用说明.txt" "dist\ichaoxing期末复习\使用说明.txt" -Force
+Copy-Item "报错就运行这个再试试.bat" "dist\ichaoxing期末复习\报错就运行这个再试试.bat" -Force
 Write-Host "构建完成：dist\ichaoxing期末复习\ichaoxing期末复习.exe"

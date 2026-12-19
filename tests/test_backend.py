@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import random
+import shutil
 import sys
 import tempfile
 import unittest
@@ -130,6 +131,59 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(qs["bad1"]["objectiveType"], None)
         self.assertTrue(qs["bad1"]["reference"])
         self.assertEqual(len(r["warnings"]), 1)
+
+    def test_parse_composite_reading_question(self):
+        html = """
+        <html><body>
+        <div class="marBom60 questionLi" id="question900" data="900">
+          <div class="aiAreaContent">
+            <h3 class="mark_name colorDeep">1. <span class="colorShallow">(阅读理解, 15.0 分)</span>
+              <span class="qtContent"><p>项目背景：共享材料。</p><p>（1）背景中的空____。</p></span>
+            </h3>
+            <div class="mark_item">
+              <h3 class="mark_name colorDeep">(1) <span class="colorShallow">(填空题 5分)</span></h3>
+              <p>（1）启动服务应使用命令____。</p>
+              <p>（2）创建管理员应使用命令____。</p>
+              <div class="mark_answer">
+                <dl class="mark_fill colorDeep"><dt>我的答案：</dt><dd></dd></dl>
+                <dl class="mark_fill colorGreen"><dt>正确答案：</dt>
+                  <dd>(1) <p>python manage.py runserver</p></dd>
+                  <dd>(2) <p>python manage.py createsuperuser</p></dd>
+                </dl>
+              </div>
+              <div class="mark_answer" style="display:none;"><div class="piyu"><h2 class="tit">教师批语：</h2><div class="pcon"></div></div></div>
+            </div>
+            <div class="mark_item">
+              <h3 class="mark_name colorDeep">(2) <span class="colorShallow">(简答题 5分)</span></h3>
+              <p>请简述加密存储的原因。</p>
+              <div class="mark_answer">
+                <dl class="mark_fill colorGreen"><dt>正确答案：</dt><dd><p>不能明文存储。</p><p>应使用哈希加盐。</p></dd></dl>
+              </div>
+            </div>
+          </div>
+        </div>
+        </body></html>
+        """
+        r = parse_html(html)
+        self.assertEqual(r["warnings"], [])
+        qs = r["questions"]
+        self.assertEqual(len(qs), 2)
+        fill, essay = qs
+        self.assertEqual(fill["id"], "900-1")
+        self.assertEqual(fill["type"], "填空题")
+        self.assertEqual(fill["objectiveType"], "fill")
+        self.assertEqual(fill["score"], 5.0)
+        self.assertEqual(fill["answer"], ["python manage.py runserver", "python manage.py createsuperuser"])
+        self.assertTrue(fill["stem"].startswith("项目背景：共享材料。"))
+        self.assertTrue(fill["stem"].endswith("（2）创建管理员应使用命令____。"))
+        self.assertNotIn("正确答案", fill["stem"])
+        self.assertEqual(essay["id"], "900-2")
+        self.assertEqual(essay["type"], "简答题")
+        self.assertEqual(essay["objectiveType"], None)
+        self.assertEqual(essay["reference"], "不能明文存储。\n\n应使用哈希加盐。")
+        self.assertTrue(essay["stem"].startswith("项目背景：共享材料。"))
+        self.assertTrue(essay["stem"].endswith("请简述加密存储的原因。"))
+        self.assertNotIn("不能明文存储", essay["stem"])
 
     def test_missing_type_inferred(self):
         html = "<html><body>" + q_block("", "多选题无类型", ["A. 甲", "B. 乙", "C. 丙"], "AB", "x1") + "</body></html>"
@@ -704,6 +758,106 @@ class ServiceTests(unittest.TestCase):
         wb = self.svc.state["wrongBooks"][self.b1]
         self.assertEqual(len(wb), 1)
         self.assertEqual(wb[0]["wrongCount"], 2)
+
+
+class DataInheritanceTests(unittest.TestCase):
+    """Moving a previous version's data folder beside the new exe inherits all configuration."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _with_frozen(exe_path: Path, fn):
+        had_frozen = hasattr(sys, "frozen")
+        old_frozen = getattr(sys, "frozen", None)
+        old_exe = sys.executable
+        sys.frozen = True
+        sys.executable = str(exe_path)
+        try:
+            return fn()
+        finally:
+            sys.executable = old_exe
+            if had_frozen:
+                sys.frozen = old_frozen
+            else:
+                del sys.frozen
+
+    def test_moving_old_data_folder_beside_new_exe_inherits_everything(self):
+        old_dir = self.base / "旧版本" / "ichaoxing期末复习"
+        old_data = old_dir / "data"
+        old_svc = BankService(data_dir=old_data, rng=random.Random(42), clock=FakeClock())
+        b1 = old_svc.import_bank("隐私与个保法", ZIP1)["bank_id"]
+        b2 = old_svc.import_bank("Web安全", ZIP2)["bank_id"]
+        old_svc.set_active_bank(b2)
+        old_svc.save_study_settings(b2, True, True)
+        old_svc.start_study(b2, True, True)
+        bank2 = old_svc._bank(b2)
+        singles = [q for q in bank2["questions"] if q["objectiveType"] == "single"]
+        q_ok, q_wrong = singles[0], singles[1]
+        wrong_key = next(k for k in [o["key"] for o in q_wrong["options"]] if k not in q_wrong["answer"])
+        old_svc.study_submit_answer(b2, q_ok["id"], q_ok["answer"])
+        old_svc.study_submit_answer(b2, q_wrong["id"], [wrong_key])
+        old_svc.update_study_index(b2, 3)
+        bank1_first = old_svc._bank(b1)["questions"][0]["id"]
+        old_svc.add_wrong_from_question(b1, bank1_first, "manual")
+        old_svc.save_exam_draft([b1], {"单选题": 2})
+        self.assertEqual(len(old_svc.state["wrongBooks"][b2]), 1)
+
+        # Simulate a data.json written by a version that predates wrongPractice.
+        raw = json.loads((old_data / "data.json").read_text(encoding="utf-8"))
+        raw.pop("wrongPractice", None)
+        (old_data / "data.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+        # New version folder: new exe + _internal, with the old "data" folder moved beside the exe.
+        new_dir = self.base / "新版本" / "ichaoxing期末复习"
+        (new_dir / "_internal").mkdir(parents=True)
+        new_exe = new_dir / "ichaoxing期末复习.exe"
+        new_exe.write_bytes(b"")
+        shutil.copytree(old_data, new_dir / "data")
+
+        new_svc = self._with_frozen(new_exe, lambda: BankService(rng=random.Random(1), clock=FakeClock()))
+        self.assertEqual(new_svc.data_dir, new_dir / "data")
+        self.assertEqual([b["name"] for b in new_svc.state["banks"]], ["隐私与个保法", "Web安全"])
+        self.assertEqual(new_svc.state["activeBankId"], b2)
+        rec = new_svc.state["study"][b2]
+        self.assertEqual(rec["settings"], {"shuffleQuestions": True, "shuffleOptions": True})
+        sess = rec["session"]
+        self.assertIsNotNone(sess)
+        self.assertEqual(sess["index"], 3)
+        self.assertEqual(sess["answers"][q_ok["id"]]["status"], "correct")
+        self.assertEqual(sess["answers"][q_wrong["id"]]["status"], "wrong")
+        self.assertEqual(sess["answers"][q_wrong["id"]]["response"], [wrong_key])
+        self.assertIn(q_ok["id"], sess["optionOrders"])
+        self.assertEqual([e["questionId"] for e in new_svc.state["wrongBooks"][b1]], [bank1_first])
+        self.assertEqual([e["questionId"] for e in new_svc.state["wrongBooks"][b2]], [q_wrong["id"]])
+        self.assertEqual(new_svc.state["exam"]["draft"], {"bankIds": [b1], "counts": {"单选题": 2}})
+        self.assertEqual(new_svc.state["wrongPractice"], {})
+
+        # New-version features work immediately on the inherited data and persist in the new folder.
+        wp = new_svc.start_wrong_practice(b2)["session"]
+        self.assertEqual(wp["order"], [q_wrong["id"]])
+        self.assertEqual(new_svc.finish_study(b2)["summary"]["correct"], 1)
+        reloaded = self._with_frozen(new_exe, lambda: BankService())
+        self.assertEqual(reloaded.data_dir, new_dir / "data")
+        self.assertEqual(reloaded.state["study"][b2]["settings"], {"shuffleQuestions": True, "shuffleOptions": True})
+        self.assertIsNone(reloaded.state["study"][b2]["session"])
+        self.assertIsNotNone(reloaded.state["study"][b2]["lastStudy"])
+        self.assertIn(b2, reloaded.state["wrongPractice"])
+        self.assertIsNotNone(reloaded.state["wrongPractice"][b2]["session"])
+        self.assertEqual(reloaded.state["activeBankId"], b2)
+
+    def test_without_data_folder_frozen_exe_starts_empty_beside_itself(self):
+        new_dir = self.base / "全新版本" / "ichaoxing期末复习"
+        new_dir.mkdir(parents=True)
+        new_exe = new_dir / "ichaoxing期末复习.exe"
+        new_exe.write_bytes(b"")
+        svc = self._with_frozen(new_exe, lambda: BankService())
+        self.assertEqual(svc.data_dir, new_dir / "data")
+        self.assertEqual(svc.state["banks"], [])
 
 
 if __name__ == "__main__":
