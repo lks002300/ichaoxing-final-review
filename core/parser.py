@@ -1,6 +1,7 @@
 """Parse Chaoxing (学习通) exam detail pages into question dictionaries."""
 from __future__ import annotations
 
+import html
 import re
 import zipfile
 from pathlib import Path
@@ -61,6 +62,78 @@ def extract_text(el) -> str:
 
 def _one_line(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
+
+
+_DROP_TAGS = {
+    "script", "style", "iframe", "object", "embed", "link", "meta", "img",
+    "canvas", "video", "audio", "form", "input", "button", "textarea", "select",
+    "noscript", "template",
+}
+_KEEP_TAGS = {
+    "p", "br", "strong", "b", "em", "i", "u", "s", "span", "code", "pre",
+    "sub", "sup", "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th",
+    "div", "blockquote", "hr", "font", "h1", "h2", "h3", "h4", "h5", "h6",
+}
+_ALLOWED_CSS = {
+    "color", "background-color", "font-weight", "font-style", "font-family",
+    "text-decoration", "white-space", "text-align", "margin-left", "line-height",
+}
+
+
+def _clean_style(style: str) -> str:
+    out: list[str] = []
+    for decl in (style or "").split(";"):
+        if ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        prop, val = prop.strip().lower(), val.strip()
+        if prop not in _ALLOWED_CSS or not val:
+            continue
+        if re.search(r"url\s*\(|expression\s*\(|javascript:|@import|behavior\s*:", val, re.I):
+            continue
+        out.append(f"{prop}:{val}")
+    return ";".join(out)
+
+
+def _serialize_children(el) -> str:
+    parts: list[str] = []
+    if el.text:
+        parts.append(html.escape(el.text))
+    for child in el:
+        if not isinstance(child.tag, str):
+            continue
+        parts.append(_serialize_node(child))
+        if child.tail:
+            parts.append(html.escape(child.tail))
+    return "".join(parts)
+
+
+def _serialize_node(node) -> str:
+    tag = node.tag.lower().split("}")[-1]
+    if tag in _DROP_TAGS:
+        return ""
+    inner = _serialize_children(node)
+    if tag not in _KEEP_TAGS:
+        return inner
+    if tag == "br":
+        return "<br>"
+    if tag == "hr":
+        return "<hr>"
+    style = _clean_style(node.get("style") or "")
+    attrs = f' style="{html.escape(style, quote=True)}"' if style else ""
+    if tag in ("td", "th"):
+        for span_attr in ("colspan", "rowspan"):
+            v = node.get(span_attr)
+            if v and v.isdigit():
+                attrs += f' {span_attr}="{v}"'
+    return f"<{tag}{attrs}>{inner}</{tag}>"
+
+
+def sanitize_html(el) -> str:
+    """Return a safe HTML fragment (inline formatting preserved, scripts/styles stripped)."""
+    if el is None:
+        return ""
+    return _serialize_children(el)
 
 
 def decode_html_bytes(data: bytes) -> str:
@@ -200,12 +273,31 @@ def _node_qid(node, index: int) -> str:
     return qid
 
 
+def _parse_type_score(h3) -> tuple[str, float]:
+    if h3 is None:
+        return "", 0.0
+    shallow = h3.xpath(f".//span[{_cls('colorShallow')}]")
+    meta_text = _one_line(extract_text(shallow[0])) if shallow else _one_line(extract_text(h3))
+    m = (
+        _TYPE_SCORE_RE.search(meta_text)
+        or _TYPE_SCORE_RE.search(_one_line(extract_text(h3)))
+        or _SUB_TYPE_SCORE_RE.search(meta_text)
+    )
+    if not m:
+        return "", 0.0
+    raw_label = m.group(1).strip()
+    try:
+        score = float(m.group(2))
+    except ValueError:
+        score = 0.0
+    return raw_label, score
+
+
 def _extract_question(
     node,
     seen_ids: set[str],
     index: int,
     *,
-    material: str = "",
     sub_question: bool = False,
     qid_base: str | None = None,
 ) -> tuple[dict | None, list[str]]:
@@ -213,26 +305,14 @@ def _extract_question(
     h3 = node.xpath(f".//h3[{_cls('mark_name')}]")
     h3 = h3[0] if h3 else None
 
-    type_label, score, raw_label = "", 0.0, ""
-    if h3 is not None:
-        shallow = h3.xpath(f".//span[{_cls('colorShallow')}]")
-        meta_text = _one_line(extract_text(shallow[0])) if shallow else _one_line(extract_text(h3))
-        m = (
-            _TYPE_SCORE_RE.search(meta_text)
-            or _TYPE_SCORE_RE.search(_one_line(extract_text(h3)))
-            or _SUB_TYPE_SCORE_RE.search(meta_text)
-        )
-        if m:
-            raw_label = m.group(1).strip()
-            try:
-                score = float(m.group(2))
-            except ValueError:
-                score = 0.0
+    raw_label, score = _parse_type_score(h3)
     type_label, objective_type = _canonical_type(raw_label)
 
     stem_el = node.xpath(f".//span[{_cls('qtContent')}]")
+    stem_html = ""
     if stem_el:
         stem = extract_text(stem_el[0])
+        stem_html = sanitize_html(stem_el[0])
     elif sub_question:
         clone = lxml.html.fromstring(lxml.html.tostring(node, encoding="unicode"))
         for el in clone.xpath(f".//*[{_cls('mark_answer')}]"):
@@ -240,6 +320,7 @@ def _extract_question(
         for el in clone.xpath(f".//h3[{_cls('mark_name')}]"):
             el.drop_tree()
         stem = extract_text(clone)
+        stem_html = sanitize_html(clone).strip()
     elif h3 is not None:
         clone = lxml.html.fromstring(lxml.html.tostring(h3, encoding="unicode"))
         for sh in clone.xpath(f".//span[{_cls('colorShallow')}]"):
@@ -247,8 +328,6 @@ def _extract_question(
         stem = re.sub(r"^\s*\d+\s*[\.、．]?\s*", "", extract_text(clone))
     else:
         stem = ""
-    if material:
-        stem = f"{material}\n\n{stem}" if stem else material
     if not stem:
         warnings.append(f"第 {index} 题缺少题干，已跳过")
         return None, warnings
@@ -323,11 +402,96 @@ def _extract_question(
         "objectiveType": objective_type,
         "score": score,
         "stem": stem,
+        "stemHtml": stem_html,
         "options": options,
         "answer": answer,
         "reference": reference,
         "analysis": analysis,
         "knowledge": knowledge,
+    }, warnings
+
+
+def _extract_composite(node, seen_ids: set[str], index: int) -> tuple[dict | None, list[str]]:
+    """Composite (阅读理解/综合题): shared material + several sub-questions on one page."""
+    warnings: list[str] = []
+    items = node.xpath(f".//div[{_cls('mark_item')}][.//h3[{_cls('mark_name')}]]")
+    stem_el = node.xpath(f".//span[{_cls('qtContent')}]")
+    material = extract_text(stem_el[0]) if stem_el else ""
+    material_html = sanitize_html(stem_el[0]) if stem_el else ""
+
+    def inside_subitem(el) -> bool:
+        for anc in el.xpath(f"ancestor::div[{_cls('mark_item')}]"):
+            if any(p is node for p in anc.iterancestors()):
+                return True
+        return False
+
+    parent_h3 = None
+    for h in node.xpath(f".//h3[{_cls('mark_name')}]"):
+        if not inside_subitem(h):
+            parent_h3 = h
+            break
+    raw_label, score = _parse_type_score(parent_h3)
+    type_label = raw_label or "综合题"
+
+    base_qid = _node_qid(node, index)
+    qid, n = base_qid, 1
+    while qid in seen_ids:
+        n += 1
+        qid = f"{base_qid}-{n}"
+    seen_ids.add(qid)
+
+    sub_questions: list[dict] = []
+    for sub_no, item in enumerate(items, 1):
+        sub, warns = _extract_question(
+            item, seen_ids, index, sub_question=True, qid_base=f"{qid}-{sub_no}"
+        )
+        warnings.extend(warns)
+        if sub is None:
+            continue
+        sub_questions.append({
+            "id": sub["id"],
+            "no": len(sub_questions) + 1,
+            "type": sub["type"],
+            "kind": sub["kind"],
+            "objectiveType": sub["objectiveType"],
+            "score": sub["score"],
+            "stem": sub["stem"],
+            "stemHtml": sub.get("stemHtml", ""),
+            "options": sub["options"],
+            "answer": sub["answer"],
+            "reference": sub["reference"],
+            "analysis": sub["analysis"],
+        })
+    if not sub_questions:
+        warnings.append(f"第 {index} 题缺少子题，已跳过")
+        return None, warnings
+
+    analysis = ""
+    for el in node.xpath(f".//*[{_cls('qtAnalysis')}]"):
+        if not inside_subitem(el):
+            analysis = extract_text(el)
+            break
+    knowledge: list[str] = []
+    for a in node.xpath(f".//*[{_cls('know-point')}]//a"):
+        if inside_subitem(a):
+            continue
+        k = _one_line(a.get("title") or extract_text(a))
+        if k and k not in knowledge:
+            knowledge.append(k)
+    return {
+        "id": qid,
+        "type": type_label,
+        "kind": "composite",
+        "objectiveType": None,
+        "score": score,
+        "stem": material,
+        "stemHtml": material_html,
+        "options": [],
+        "answer": [],
+        "reference": "",
+        "analysis": analysis,
+        "knowledge": knowledge,
+        "subQuestions": sub_questions,
     }, warnings
 
 
@@ -348,23 +512,11 @@ def parse_html(text: str | bytes) -> dict:
     for node in nodes:
         items = node.xpath(f".//div[{_cls('mark_item')}][.//h3[{_cls('mark_name')}]]")
         if items:
-            # Composite (阅读理解/综合题): shared material + several sub-questions.
-            stem_el = node.xpath(f".//span[{_cls('qtContent')}]")
-            material = extract_text(stem_el[0]) if stem_el else ""
-            base_qid = _node_qid(node, len(questions) + 1)
-            for sub_no, item in enumerate(items, 1):
-                index = len(questions) + 1
-                question, warns = _extract_question(
-                    item,
-                    seen_ids,
-                    index,
-                    material=material,
-                    sub_question=True,
-                    qid_base=f"{base_qid}-{sub_no}",
-                )
-                warnings.extend(warns)
-                if question is not None:
-                    questions.append(question)
+            index = len(questions) + 1
+            question, warns = _extract_composite(node, seen_ids, index)
+            warnings.extend(warns)
+            if question is not None:
+                questions.append(question)
             continue
         index = len(questions) + 1
         question, warns = _extract_question(node, seen_ids, index)

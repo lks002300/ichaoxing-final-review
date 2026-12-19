@@ -306,7 +306,24 @@ class BankService:
         session["index"] = max(0, min(idx, max(0, len(session["order"]) - 1)))
         self._save()
 
+    @staticmethod
+    def _is_composite(q: dict) -> bool:
+        return bool(q.get("subQuestions"))
+
+    def _is_objective(self, q: dict) -> bool:
+        if q.get("objectiveType"):
+            return True
+        if self._is_composite(q):
+            return any(sub.get("objectiveType") for sub in q["subQuestions"])
+        return False
+
     def _normalize_response(self, q: dict, response) -> list | str:
+        if self._is_composite(q):
+            raw = list(response) if isinstance(response, (list, tuple)) else []
+            return [
+                self._normalize_response(sub, raw[i] if i < len(raw) else None)
+                for i, sub in enumerate(q["subQuestions"])
+            ]
         ot = q.get("objectiveType")
         if ot in ("single", "multiple", "judge"):
             keys = [o["key"] for o in q.get("options", [])]
@@ -333,6 +350,13 @@ class BankService:
 
     @staticmethod
     def _is_answered(q: dict, resp) -> bool:
+        subs = q.get("subQuestions")
+        if subs:
+            pairs = [(sub, resp[i] if isinstance(resp, (list, tuple)) and i < len(resp) else None) for i, sub in enumerate(subs)]
+            obj_pairs = [(sub, r) for sub, r in pairs if sub.get("objectiveType")]
+            if obj_pairs:
+                return all(BankService._is_answered(sub, r) for sub, r in obj_pairs)
+            return any(BankService._is_answered(sub, r) for sub, r in pairs)
         ot = q.get("objectiveType")
         if ot in ("single", "multiple", "judge"):
             return bool(resp)
@@ -342,6 +366,32 @@ class BankService:
 
     def _evaluate(self, q: dict, response) -> dict:
         resp = self._normalize_response(q, response)
+        if self._is_composite(q):
+            sub_results = []
+            any_obj = False
+            obj_answered_all = True
+            obj_all_correct = True
+            for sub, sub_resp in zip(q["subQuestions"], resp):
+                ev = self._evaluate(sub, sub_resp)
+                sub_results.append({
+                    "id": sub["id"],
+                    "response": sub_resp,
+                    "answered": ev["answered"],
+                    "status": ev["status"],
+                })
+                if sub.get("objectiveType"):
+                    any_obj = True
+                    if not ev["answered"]:
+                        obj_answered_all = False
+                    if ev["status"] != "correct":
+                        obj_all_correct = False
+            if any_obj:
+                answered = obj_answered_all
+                status = "correct" if (obj_answered_all and obj_all_correct) else "wrong"
+            else:
+                answered = any(sr["answered"] for sr in sub_results)
+                status = "ungraded"
+            return {"response": resp, "answered": answered, "status": status, "subResults": sub_results}
         ot = q.get("objectiveType")
         answered = self._is_answered(q, resp)
         if ot in ("single", "multiple", "judge"):
@@ -370,9 +420,11 @@ class BankService:
             return {"answer": copy.deepcopy(existing), "wrongAdded": False, "wrongId": None, "already": True}
         q = self._find_question(bank, qid)
         ev = self._evaluate(q, response)
-        if q.get("objectiveType") and not ev["answered"]:
+        if self._is_objective(q) and not ev["answered"]:
             raise AppError("请先作答后再确认")
         record = {"response": ev["response"], "answered": ev["answered"], "status": ev["status"], "submittedAt": self.clock()}
+        if ev.get("subResults") is not None:
+            record["subResults"] = ev["subResults"]
         session["answers"][qid] = record
         wrong_id = None
         wrong_added = False
@@ -486,9 +538,11 @@ class BankService:
             raise AppError("题目已不在错题本中")
         q = entry["question"]
         ev = self._evaluate(q, response)
-        if q.get("objectiveType") and not ev["answered"]:
+        if self._is_objective(q) and not ev["answered"]:
             raise AppError("请先作答后再确认")
         record = {"response": ev["response"], "answered": ev["answered"], "status": ev["status"], "submittedAt": self.clock()}
+        if ev.get("subResults") is not None:
+            record["subResults"] = ev["subResults"]
         # Already in the wrong book: practicing never adds, removes or re-counts entries.
         session["answers"][qid] = record
         self._save()
@@ -932,7 +986,7 @@ class BankService:
                 label, {"type": label, "total": 0, "objective": 0, "correct": 0, "wrong": 0, "subjective": 0}
             )
             stat["total"] += 1
-            if q.get("objectiveType"):
+            if self._is_objective(q):
                 objective_total += 1
                 stat["objective"] += 1
                 if not answered:

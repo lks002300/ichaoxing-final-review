@@ -330,12 +330,102 @@
       return `<div class="${cls}"><span class="opt-key">${esc(o.key)}</span><span class="opt-text">${esc(o.text)}</span>${mark}</div>`;
     }).join('')}</div>`;
   }
+  function isComposite(q) {
+    return !!(q && Array.isArray(q.subQuestions) && q.subQuestions.length);
+  }
+  function safeHtml(html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = String(html || '');
+    tpl.content.querySelectorAll('script,style,iframe,object,embed,link,meta,img,canvas,video,audio,form,input,button,textarea,select,noscript,template').forEach((n) => n.remove());
+    tpl.content.querySelectorAll('*').forEach((el) => {
+      Array.from(el.attributes).forEach((a) => {
+        const name = a.name.toLowerCase();
+        const val = String(a.value || '');
+        if (name.startsWith('on') || name === 'id' || name === 'class') el.removeAttribute(a.name);
+        else if (name === 'href' && /^\s*javascript:/i.test(val)) el.removeAttribute(a.name);
+        else if (name === 'style' && /url\s*\(|expression\s*\(|javascript:|@import/i.test(val)) el.removeAttribute(a.name);
+      });
+    });
+    return tpl.innerHTML;
+  }
+  function stemInner(q) {
+    const html = q && typeof q.stemHtml === 'string' ? q.stemHtml.trim() : '';
+    return html ? `<div class="stem-html">${safeHtml(html)}</div>` : esc((q && q.stem) || '');
+  }
+  function renderStem(q, cls) {
+    return `<div class="${cls || 'stem-wrap'}">${stemInner(q)}</div>`;
+  }
+  function compositeLayout(q, bodyHtml) {
+    return `<div class="composite-layout">
+      <aside class="material-pane">
+        <div class="material-title">阅读材料</div>
+        ${renderStem(q, 'material-body')}
+      </aside>
+      <div class="sub-pane">${bodyHtml}</div>
+    </div>`;
+  }
+  function isObjectiveQ(q) {
+    if (!q) return false;
+    if (q.objectiveType) return true;
+    return isComposite(q) && q.subQuestions.some((s) => !!s.objectiveType);
+  }
+  function gradeSubLocal(sub, response) {
+    const resp = normalizeLocalAnswer(sub, response);
+    const ot = sub.objectiveType;
+    const answered = isQuestionAnswered(sub, resp);
+    if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
+      const expected = sub.answer || [];
+      const ok = answered && resp.length === expected.length && expected.every((k) => resp.includes(k));
+      return { response: resp, answered, status: ok ? 'correct' : 'wrong' };
+    }
+    if (ot === 'fill') {
+      const expected = sub.answer || [];
+      const ok = answered && resp.length === expected.length && resp.every((v, i) => normFill(v) === normFill(expected[i]));
+      return { response: resp, answered, status: ok ? 'correct' : 'wrong' };
+    }
+    return { response: resp, answered, status: 'ungraded' };
+  }
+  function compositeSubHead(sub, i) {
+    const score = fmtScore(sub.score) ? `<span class="badge badge-soft">${fmtScore(sub.score)}</span>` : '';
+    return `<div class="sub-q-head"><span class="sub-no">(${i + 1})</span>${typeBadge(sub.type)}${score}</div>`;
+  }
+  function compositeSubsStaticHtml(q, rawResp, opts) {
+    const showUser = !opts || opts.showUser !== false;
+    const resp = normalizeLocalAnswer(q, rawResp);
+    return `<div class="sub-list">${q.subQuestions.map((sub, i) => {
+      const g = gradeSubLocal(sub, resp[i]);
+      const val = g.response;
+      const ot = sub.objectiveType;
+      let body = renderStem(sub, 'sub-q-stem');
+      if (ot === 'single' || ot === 'multiple' || ot === 'judge') body += staticOptionsHtml(sub, val, showUser);
+      if (ot) {
+        if (showUser) body += `<div class="rv-user-line"><b>你的作答：</b>${esc(userAnswerText(sub, val))}</div>`;
+        body += `<div class="wd-answer-row"><span>正确答案：<span class="good">${esc(correctAnswerText(sub))}</span></span></div>`;
+      } else {
+        if (showUser) body += `<div class="rv-user-line"><b>你的作答：</b>${esc(userAnswerText(sub, val))}</div>`;
+        body += `<div class="reference-box"><div class="rb-label">${icon('book')}参考答案</div><div class="reference-body">${esc(sub.reference || '（未提供参考答案）')}</div></div>`;
+      }
+      if (sub.analysis) body += `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(sub.analysis)}</div></div>`;
+      let badge = '';
+      if (showUser) {
+        badge = ot
+          ? `<span class="badge ${g.status === 'correct' ? 'badge-green' : 'badge-red'}">${g.status === 'correct' ? '正确' : (g.answered ? '错误' : '未作答')}</span>`
+          : `<span class="badge badge-blue">主观题 · 不判分</span>`;
+      }
+      return `<div class="sub-q">${compositeSubHead(sub, i)}${badge}${body}</div>`;
+    }).join('')}</div>`;
+  }
   function defaultAnswer(q) {
+    if (isComposite(q)) return q.subQuestions.map((sub) => defaultAnswer(sub));
     if (q.objectiveType === 'fill') return new Array((q.answer || []).length).fill('');
     if (q.objectiveType) return [];
     return '';
   }
   function normalizeLocalAnswer(q, raw) {
+    if (isComposite(q)) {
+      const arr = Array.isArray(raw) ? raw : [];
+      return q.subQuestions.map((sub, i) => normalizeLocalAnswer(sub, arr[i]));
+    }
     if (q.objectiveType === 'fill') {
       const n = (q.answer || []).length;
       const arr = Array.isArray(raw) ? raw : [];
@@ -345,6 +435,12 @@
     return raw === null || raw === undefined ? '' : String(raw);
   }
   function isQuestionAnswered(q, val) {
+    if (isComposite(q)) {
+      const pairs = q.subQuestions.map((sub, i) => [sub, Array.isArray(val) ? val[i] : undefined]);
+      const objPairs = pairs.filter(([sub]) => !!sub.objectiveType);
+      if (objPairs.length) return objPairs.every(([sub, v]) => isQuestionAnswered(sub, v));
+      return pairs.some(([sub, v]) => isQuestionAnswered(sub, v));
+    }
     if (q.objectiveType === 'fill') return Array.isArray(val) && val.some((x) => String(x || '').trim() !== '');
     if (q.objectiveType) return Array.isArray(val) && val.length > 0;
     return String(val || '').trim() !== '';
@@ -985,6 +1081,7 @@
   }
 
   function blankStudyInput(q) {
+    if (isComposite(q)) return { subs: q.subQuestions.map((sub) => blankStudyInput(sub)) };
     return { selected: [], fill: new Array(q.objectiveType === 'fill' ? (q.answer || []).length : 0).fill(''), text: '' };
   }
   function getStudyInput(q) {
@@ -993,9 +1090,86 @@
     return d;
   }
   function studyCanConfirm(q, input) {
+    if (isComposite(q)) {
+      if (!input || !Array.isArray(input.subs)) return false;
+      return q.subQuestions.every((sub, i) => {
+        if (!sub.objectiveType) return true;
+        return studyCanConfirm(sub, input.subs[i] || blankStudyInput(sub));
+      });
+    }
     if (!q.objectiveType) return true;
     if (q.objectiveType === 'fill') return Array.isArray(input.fill) && input.fill.length > 0 && input.fill.every((x) => String(x || '').trim() !== '');
     return Array.isArray(input.selected) && input.selected.length > 0;
+  }
+  function buildStudyResponse(q, input) {
+    if (isComposite(q)) {
+      return q.subQuestions.map((sub, i) => buildStudyResponse(sub, (input && input.subs && input.subs[i]) || blankStudyInput(sub)));
+    }
+    if (q.objectiveType === 'fill') return (input.fill || []).map((x) => String(x || '').trim());
+    if (q.objectiveType) return (input.selected || []).slice();
+    return (input && input.text) || '';
+  }
+
+  function compositeStudyInputHtml(q, input) {
+    return `<div class="sub-list">${q.subQuestions.map((sub, si) => {
+      const subInput = (input && input.subs && input.subs[si]) || blankStudyInput(sub);
+      const ot = sub.objectiveType;
+      let area = '';
+      if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
+        const isMulti = ot === 'multiple';
+        area = `<div class="opt-list">${displayOptions(sub).map((d) => {
+          const sel = (subInput.selected || []).includes(d.origKey);
+          return `<div class="opt-row${isMulti ? ' multi' : ''}${sel ? ' selected' : ''}" data-action="study-option" data-sub="${si}" data-orig="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span></div>`;
+        }).join('')}</div>`;
+      } else if (ot === 'fill') {
+        const blanks = (sub.answer || []).length;
+        area = `<div class="fill-list">${Array.from({ length: blanks }, (_, i) => {
+          const v = subInput.fill && subInput.fill[i] !== undefined ? subInput.fill[i] : '';
+          return `<div class="fill-row"><span class="fill-label">${blanks > 1 ? `第 ${i + 1} 空` : '答案'}</span><input class="text-input" data-input="study-fill" data-sub="${si}" data-idx="${i}" value="${esc(v)}" placeholder="请输入答案" autocomplete="off"></div>`;
+        }).join('')}</div>`;
+      } else {
+        area = `<textarea class="textarea sub-textarea" data-input="study-text" data-sub="${si}" placeholder="可在此写下你的思路（选填），确认后核对参考答案…">${esc(subInput.text || '')}</textarea><div class="subj-hint">${icon('info')}主观题不自动判分，确认后展示参考答案供你自行核对。</div>`;
+      }
+      return `<div class="sub-q" data-sub="${si}">${compositeSubHead(sub, si)}${renderStem(sub, 'sub-q-stem')}${area}</div>`;
+    }).join('')}</div>`;
+  }
+
+  function compositeStudyResultHtml(q, ans) {
+    const resp = Array.isArray(ans.response) ? ans.response : [];
+    const serverSubs = Array.isArray(ans.subResults) ? ans.subResults : null;
+    return `<div class="sub-list">${q.subQuestions.map((sub, si) => {
+      const server = serverSubs && serverSubs[si];
+      const ev = server ? { response: normalizeLocalAnswer(sub, server.response), answered: server.answered, status: server.status } : gradeSubLocal(sub, resp[si]);
+      const subVal = ev.response;
+      const ot = sub.objectiveType;
+      let area = '';
+      if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
+        area = `<div class="opt-list">${displayOptions(sub).map((d) => {
+          const isCorrect = (sub.answer || []).includes(d.origKey);
+          const isChosen = Array.isArray(subVal) && subVal.includes(d.origKey);
+          let cls = 'opt-row locked';
+          let mark = '';
+          if (isCorrect) { cls += ' is-correct'; mark = `<span class="opt-mark">${icon('check')}正确答案</span>`; }
+          else if (isChosen) { cls += ' is-wrong'; mark = `<span class="opt-mark">${icon('x')}你的选择</span>`; }
+          return `<div class="${cls}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span>${mark}</div>`;
+        }).join('')}</div>`;
+      } else if (ot === 'fill') {
+        const blanks = (sub.answer || []).length;
+        area = `<div class="fill-list">${Array.from({ length: blanks }, (_, i) => {
+          const raw = Array.isArray(subVal) ? subVal[i] : '';
+          const v = raw === null || raw === undefined ? '' : raw;
+          const cls = 'text-input ' + (normFill(v) === normFill((sub.answer || [])[i]) ? 'is-correct' : 'is-wrong');
+          return `<div class="fill-row"><span class="fill-label">${blanks > 1 ? `第 ${i + 1} 空` : '答案'}</span><input class="${cls}" value="${esc(v)}" disabled></div>`;
+        }).join('')}</div><div class="sub-answer-line">正确答案：<b style="color:var(--green)">${esc(correctAnswerText(sub))}</b></div>`;
+      } else {
+        const text = typeof subVal === 'string' ? subVal : '';
+        area = `<textarea class="textarea sub-textarea" disabled placeholder="未作答">${esc(text)}</textarea><div class="reference-box"><div class="rb-label">${icon('book')}参考答案</div><div class="reference-body">${esc(sub.reference || '（未提供参考答案）')}</div></div>`;
+      }
+      const badge = ot
+        ? `<span class="badge ${ev.status === 'correct' ? 'badge-green' : 'badge-red'}">${ev.status === 'correct' ? '正确' : '错误'}</span>`
+        : `<span class="badge badge-blue">主观题 · 不判分</span>`;
+      return `<div class="sub-q confirmed" data-sub="${si}">${compositeSubHead(sub, si)}${badge}${renderStem(sub, 'sub-q-stem')}${area}${sub.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(sub.analysis)}</div></div>` : ''}</div>`;
+    }).join('')}</div>`;
   }
   function updateStudyConfirmState() {
     const btn = $('#study-confirm');
@@ -1019,8 +1193,11 @@
     const ot = q.objectiveType;
     const scoreBadge = fmtScore(q.score) ? `<span class="badge badge-soft">${fmtScore(q.score)}</span>` : '';
 
+    const composite = isComposite(q);
     let answerArea = '';
-    if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
+    if (composite) {
+      answerArea = confirmed ? compositeStudyResultHtml(q, ans) : compositeStudyInputHtml(q, input);
+    } else if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
       const isMulti = ot === 'multiple';
       const selected = confirmed ? (ans.response || []) : input.selected;
       answerArea = `<div class="opt-list">${disp.map((d) => {
@@ -1058,7 +1235,33 @@
 
     let resultArea = '';
     if (confirmed) {
-      if (!ot) {
+      if (composite) {
+        const inWb = wrongEntries(b.id).some((e) => e.questionId === q.id);
+        if (isObjectiveQ(q)) {
+          const isCorrect = ans.status === 'correct';
+          resultArea = `<div class="result-box ${isCorrect ? 'correct' : 'wrong'}">
+            <div class="result-head">${isCorrect ? `${icon('checkCircle')}回答正确` : `${icon('alertCircle')}回答错误`}</div>
+            <div class="result-note">客观子题已自动判分，主观子题请对照上方参考答案自行核对。</div>
+            ${!isCorrect
+              ? `<div class="result-note">${inWb ? `${icon('check')}本题已自动加入错题本（可在错题本中查看或删除）` : `${icon('info')}本题答错，可在错题本中手动收录`}</div>`
+              : (idx < order.length - 1 ? `<div class="result-note">${icon('arrowRight')}回答正确，即将自动进入下一题…</div>` : '')}
+            ${q.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>` : ''}
+          </div>`;
+        } else {
+          const userTexts = (ans.response || []).map((r) => String(r || '').trim()).filter(Boolean);
+          resultArea = `<div class="result-box ungraded">
+            <div class="result-head">${icon('bookOpen')}已核对参考答案 · 主观题不自动判分</div>
+            <div class="result-note">请对照上方各子题的参考答案自行核对把握程度。${inWb ? '本题已加入错题本，可在错题本中查看或删除。' : ''}</div>
+            ${userTexts.length ? `<div class="analysis-box"><div class="ab-label">${icon('edit')}我的作答</div><div class="analysis-body">${userTexts.map((t) => esc(t)).join('<br>')}</div></div>` : ''}
+            ${q.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>` : ''}
+            <div class="result-note" style="margin-top:12px">
+              ${inWb
+                ? `<span class="badge badge-green">${icon('check')}已加入错题本</span>`
+                : `<button type="button" class="btn btn-soft btn-sm" data-action="study-add-wrong">${icon('plus')}加入错题本</button><span>觉得没把握？可以把它加入错题本，之后重点复习。</span>`}
+            </div>
+          </div>`;
+        }
+      } else if (!ot) {
         const inWb = wrongEntries(b.id).some((e) => e.questionId === q.id);
         const userText = String(ans.response || '').trim();
         resultArea = `<div class="result-box ungraded">
@@ -1102,7 +1305,7 @@
       else rightBtn = `<button type="button" class="btn btn-primary" data-action="study-next">下一题 ${icon('chevronRight')}</button>`;
     } else {
       const can = studyCanConfirm(q, input);
-      rightBtn = `<button type="button" class="btn btn-primary btn-lg" id="study-confirm" data-action="study-confirm" ${can ? '' : 'disabled'}>${ot ? '确认答案' : '确认并查看参考答案'} ${icon('check')}</button>`;
+      rightBtn = `<button type="button" class="btn btn-primary btn-lg" id="study-confirm" data-action="study-confirm" ${can ? '' : 'disabled'}>${isObjectiveQ(q) ? '确认答案' : '确认并查看参考答案'} ${icon('check')}</button>`;
     }
 
     const grid = order.map((id, i) => {
@@ -1137,11 +1340,11 @@
         </div>
       </div>
       <div class="focus-grid">
-        <div class="card question-card" id="study-card">
+        <div class="card question-card${composite ? ' composite-card' : ''}" id="study-card">
           <div class="q-meta">${typeBadge(q.type)}${scoreBadge}<span class="q-no">第 ${idx + 1} 题</span></div>
-          <div class="q-stem">${esc(q.stem)}</div>
-          ${answerArea}
-          ${resultArea}
+          ${composite
+            ? compositeLayout(q, `${answerArea}${resultArea}`)
+            : `<div class="q-stem">${stemInner(q)}</div>${answerArea}${resultArea}`}
           <div class="card-actions">
             <div class="ca-left">${prevBtn}</div>
             <div class="ca-right">${rightBtn}</div>
@@ -1155,18 +1358,30 @@
   function refreshStudyOptionDOM() {
     const ctx = studyContext();
     if (!ctx || ctx.ans) return;
-    const input = getStudyInput(ctx.q);
+    const topInput = getStudyInput(ctx.q);
     $$('#study-card .opt-row[data-orig]').forEach((row, i) => {
-      row.classList.toggle('selected', input.selected.includes(row.dataset.orig));
-      row.classList.toggle('kb-cursor', i === App.kbCursor);
+      let input = topInput;
+      if (row.dataset.sub !== undefined && isComposite(ctx.q)) {
+        input = (topInput.subs && topInput.subs[Number(row.dataset.sub)]) || { selected: [] };
+      } else {
+        row.classList.toggle('kb-cursor', i === App.kbCursor);
+      }
+      const selected = Array.isArray(input.selected) ? input.selected : [];
+      row.classList.toggle('selected', selected.includes(row.dataset.orig));
     });
   }
 
-  function onStudyOption(origKey) {
+  function onStudyOption(origKey, subIndex) {
     const ctx = studyContext();
     if (!ctx || ctx.ans) return;
-    const q = ctx.q;
-    const input = getStudyInput(q);
+    const topQ = ctx.q;
+    let q = topQ;
+    let input = getStudyInput(topQ);
+    if (subIndex !== null && subIndex !== undefined && isComposite(topQ)) {
+      q = topQ.subQuestions[subIndex];
+      if (!input.subs[subIndex]) input.subs[subIndex] = blankStudyInput(q);
+      input = input.subs[subIndex];
+    }
     if (q.objectiveType === 'multiple') {
       if (input.selected.includes(origKey)) input.selected = input.selected.filter((k) => k !== origKey);
       else input.selected = input.selected.concat([origKey]).sort();
@@ -1277,10 +1492,7 @@
     const q = ctx.q;
     const input = getStudyInput(q);
     if (!studyCanConfirm(q, input)) return;
-    let response;
-    if (q.objectiveType === 'fill') response = input.fill.map((x) => String(x || '').trim());
-    else if (q.objectiveType) response = input.selected.slice();
-    else response = input.text || '';
+    const response = buildStudyResponse(q, input);
     const btn = $('#study-confirm');
     if (btn) btn.disabled = true;
     App.studySubmitting = true;
@@ -1641,6 +1853,25 @@
     return { exam, idx: App.examIndex, item, q: item.question };
   }
 
+  function compositeExamInputHtml(q, val) {
+    const resp = Array.isArray(val) ? val : [];
+    return `<div class="sub-list">${q.subQuestions.map((sub, si) => {
+      const subVal = normalizeLocalAnswer(sub, resp[si]);
+      const ot = sub.objectiveType;
+      let area = '';
+      if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
+        const isMulti = ot === 'multiple';
+        area = `<div class="opt-list">${displayOptions(sub).map((d) => `<div class="opt-row${isMulti ? ' multi' : ''}${subVal.includes(d.origKey) ? ' selected' : ''}" data-action="exam-option" data-sub="${si}" data-key="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span></div>`).join('')}</div>`;
+      } else if (ot === 'fill') {
+        const blanks = (sub.answer || []).length;
+        area = `<div class="fill-list">${Array.from({ length: blanks }, (_, i) => `<div class="fill-row"><span class="fill-label">${blanks > 1 ? `第 ${i + 1} 空` : '答案'}</span><input class="text-input" data-input="exam-fill" data-sub="${si}" data-idx="${i}" value="${esc(subVal[i] || '')}" placeholder="请输入答案" autocomplete="off"></div>`).join('')}</div>`;
+      } else {
+        area = `<textarea class="textarea sub-textarea" data-input="exam-text" data-sub="${si}" placeholder="请在此作答（选填）…">${esc(typeof subVal === 'string' ? subVal : '')}</textarea>`;
+      }
+      return `<div class="sub-q" data-sub="${si}">${compositeSubHead(sub, si)}${renderStem(sub, 'sub-q-stem')}${area}</div>`;
+    }).join('')}</div>`;
+  }
+
   function viewExam() {
     const ctx = examContext();
     if (!ctx) return '';
@@ -1649,7 +1880,9 @@
     const ot = q.objectiveType;
     const scoreBadge = fmtScore(q.score) ? `<span class="badge badge-soft">${fmtScore(q.score)}</span>` : '';
     let answerArea = '';
-    if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
+    if (isComposite(q)) {
+      answerArea = compositeExamInputHtml(q, val);
+    } else if (ot === 'single' || ot === 'multiple' || ot === 'judge') {
       const isMulti = ot === 'multiple';
       const selected = val;
       answerArea = `<div class="opt-list">${displayOptions(q).map((d) => `<div class="opt-row${isMulti ? ' multi' : ''}${selected.includes(d.origKey) ? ' selected' : ''}" data-action="exam-option" data-key="${esc(d.origKey)}"><span class="opt-key">${d.displayKey}</span><span class="opt-text">${esc(d.text)}</span></div>`).join('')}</div>`;
@@ -1678,10 +1911,11 @@
         <span class="badge badge-amber">${icon('clock')}考试进行中</span>
       </div>
       <div class="focus-grid">
-        <div class="card question-card exam-card">
+        <div class="card question-card exam-card${isComposite(q) ? ' composite-card' : ''}">
           <div class="q-meta">${typeBadge(q.type)}${scoreBadge}${exam.bankIds.length > 1 ? `<span class="badge badge-soft">${esc(item.bankName)}</span>` : ''}<span class="q-no">第 ${idx + 1} / ${exam.items.length} 题</span></div>
-          <div class="q-stem">${esc(q.stem)}</div>
-          ${answerArea}
+          ${isComposite(q)
+            ? compositeLayout(q, answerArea)
+            : `<div class="q-stem">${stemInner(q)}</div>${answerArea}`}
           <div class="card-actions">
             <div class="ca-left"><button type="button" class="btn btn-ghost" data-action="exam-prev" ${idx === 0 ? 'disabled' : ''}>${icon('chevronLeft')}上一题</button></div>
             <div class="ca-right">${rightBtn}</div>
@@ -1716,8 +1950,19 @@
   function refreshExamOptionDOM() {
     const ctx = examContext();
     if (!ctx) return;
-    const val = normalizeLocalAnswer(ctx.q, ctx.exam.answers[ctx.item.key]);
-    $$('.exam-card .opt-row[data-key]').forEach((row) => row.classList.toggle('selected', val.includes(row.dataset.key)));
+    const q = ctx.q;
+    const val = normalizeLocalAnswer(q, ctx.exam.answers[ctx.item.key]);
+    $$('.exam-card .opt-row[data-key]').forEach((row) => {
+      let selected = false;
+      if (row.dataset.sub !== undefined && isComposite(q)) {
+        const si = Number(row.dataset.sub);
+        const subVal = normalizeLocalAnswer(q.subQuestions[si], val[si]);
+        selected = Array.isArray(subVal) && subVal.includes(row.dataset.key);
+      } else {
+        selected = Array.isArray(val) && val.includes(row.dataset.key);
+      }
+      row.classList.toggle('selected', selected);
+    });
   }
 
   function updateExamNavDOM() {
@@ -1738,12 +1983,21 @@
     if (bar) bar.style.width = `${Math.round(answered * 100 / exam.items.length)}%`;
   }
 
-  function selectExamOption(key) {
+  function selectExamOption(key, subIndex) {
     const ctx = examContext();
     if (!ctx) return;
     const { exam, item, q } = ctx;
     let cur = normalizeLocalAnswer(q, exam.answers[item.key]);
-    if (q.objectiveType === 'multiple') {
+    if (subIndex !== null && subIndex !== undefined && isComposite(q)) {
+      const sub = q.subQuestions[subIndex];
+      let subCur = normalizeLocalAnswer(sub, cur[subIndex]);
+      if (sub.objectiveType === 'multiple') {
+        subCur = subCur.includes(key) ? subCur.filter((k) => k !== key) : subCur.concat([key]).sort();
+      } else {
+        subCur = [key];
+      }
+      cur[subIndex] = subCur;
+    } else if (q.objectiveType === 'multiple') {
       cur = cur.includes(key) ? cur.filter((k) => k !== key) : cur.concat([key]).sort();
     } else {
       cur = [key];
@@ -1758,8 +2012,16 @@
     const ctx = examContext();
     if (!ctx) return;
     const idx = Number(input.dataset.idx) || 0;
-    const cur = normalizeLocalAnswer(ctx.q, ctx.exam.answers[ctx.item.key]);
-    cur[idx] = input.value;
+    let cur = normalizeLocalAnswer(ctx.q, ctx.exam.answers[ctx.item.key]);
+    if (input.dataset.sub !== undefined && isComposite(ctx.q)) {
+      const si = Number(input.dataset.sub);
+      const sub = ctx.q.subQuestions[si];
+      const subCur = normalizeLocalAnswer(sub, cur[si]);
+      subCur[idx] = input.value;
+      cur[si] = subCur;
+    } else {
+      cur[idx] = input.value;
+    }
     ctx.exam.answers[ctx.item.key] = cur;
     scheduleExamSave(ctx.item.key, 350);
     updateExamNavDOM();
@@ -1768,7 +2030,14 @@
   function onExamTextInput(textarea) {
     const ctx = examContext();
     if (!ctx) return;
-    ctx.exam.answers[ctx.item.key] = textarea.value;
+    if (textarea.dataset.sub !== undefined && isComposite(ctx.q)) {
+      const si = Number(textarea.dataset.sub);
+      const cur = normalizeLocalAnswer(ctx.q, ctx.exam.answers[ctx.item.key]);
+      cur[si] = textarea.value;
+      ctx.exam.answers[ctx.item.key] = cur;
+    } else {
+      ctx.exam.answers[ctx.item.key] = textarea.value;
+    }
     scheduleExamSave(ctx.item.key, 350);
     updateExamNavDOM();
   }
@@ -1849,21 +2118,26 @@
     const showBank = exam && exam.bankIds.length > 1;
     const val = normalizeLocalAnswer(q, rawResp);
     const answered = isQuestionAnswered(q, val);
-    const isObj = !!q.objectiveType;
+    const isObj = isObjectiveQ(q);
     let statusBadge;
     if (isObj) statusBadge = wrongSet.has(item.key) ? `<span class="badge badge-red">${answered ? '错误' : '未作答'}</span>` : `<span class="badge badge-green">正确</span>`;
     else statusBadge = `<span class="badge badge-blue">主观题 · 不判分</span>`;
     const userTxt = isObj ? userAnswerText(q, val) : (String(val || '').trim() || '（未作答）');
-    let body = `<div class="q-stem" style="font-size:15.5px">${esc(q.stem)}</div>`;
-    if (q.options && q.options.length) body += staticOptionsHtml(q, isObj ? val : [], true);
-    if (isObj) {
-      body += `<div class="rv-user-line"><b>你的作答：</b>${esc(userTxt)}</div>`;
-      body += `<div class="wd-answer-row"><span>正确答案：<span class="good">${esc(correctAnswerText(q))}</span></span></div>`;
+    let body = `<div class="q-stem" style="font-size:15.5px">${stemInner(q)}</div>`;
+    if (isComposite(q)) {
+      body += compositeSubsStaticHtml(q, rawResp);
+      if (q.analysis) body += `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>`;
     } else {
-      body += `<div class="rv-user-line"><b>你的作答：</b>${esc(userTxt)}</div>`;
-      body += `<div class="reference-box"><div class="rb-label">${icon('book')}参考答案</div><div class="reference-body">${esc(q.reference || '（未提供参考答案）')}</div></div>`;
+      if (q.options && q.options.length) body += staticOptionsHtml(q, isObj ? val : [], true);
+      if (isObj) {
+        body += `<div class="rv-user-line"><b>你的作答：</b>${esc(userTxt)}</div>`;
+        body += `<div class="wd-answer-row"><span>正确答案：<span class="good">${esc(correctAnswerText(q))}</span></span></div>`;
+      } else {
+        body += `<div class="rv-user-line"><b>你的作答：</b>${esc(userTxt)}</div>`;
+        body += `<div class="reference-box"><div class="rb-label">${icon('book')}参考答案</div><div class="reference-body">${esc(q.reference || '（未提供参考答案）')}</div></div>`;
+      }
+      if (q.analysis) body += `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>`;
     }
-    if (q.analysis) body += `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>`;
     return `<details class="review-item">
       <summary><span class="rv-num">${index + 1}</span>${typeBadge(q.type)}${statusBadge}${showBank ? `<span class="badge badge-soft">${esc(item.bankName)}</span>` : ''}<span class="rv-summary-text">${esc(q.stem)}</span>${icon('chevronRight', 'rv-chevron')}</summary>
       <div class="review-item-body">${body}</div>
@@ -1921,6 +2195,14 @@
         const q = item.question;
         const val = normalizeLocalAnswer(q, exam.answers[item.key]);
         const answered = isQuestionAnswered(q, val);
+        if (isComposite(q)) {
+          return `<div class="wrong-review-item">
+            <div class="wri-head">${typeBadge(q.type)}${exam.bankIds.length > 1 ? `<span class="badge badge-soft">${esc(item.bankName)}</span>` : ''}${answered ? '' : '<span class="badge badge-amber">未作答</span>'}</div>
+            <div class="wri-stem">${esc(q.stem)}</div>
+            ${compositeSubsStaticHtml(q, exam.answers[item.key])}
+            ${q.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>` : ''}
+          </div>`;
+        }
         return `<div class="wrong-review-item">
           <div class="wri-head">${typeBadge(q.type)}${exam.bankIds.length > 1 ? `<span class="badge badge-soft">${esc(item.bankName)}</span>` : ''}${answered ? '' : '<span class="badge badge-amber">未作答</span>'}</div>
           <div class="wri-stem">${esc(q.stem)}</div>
@@ -2099,24 +2381,33 @@
     const expanded = App.wrongExpanded.has(e.id);
     let detail = '';
     if (expanded) {
-      detail = `<div class="wrong-detail">
-        ${staticOptionsHtml(q, null, false)}
-        ${q.objectiveType
-          ? `<div class="wd-answer-row"><span>正确答案：<span class="good">${esc(correctAnswerText(q))}</span></span>${q.objectiveType === 'fill' ? '' : `<span class="muted">${esc(typeDesc(q.type))}</span>`}</div>`
-          : `<div class="reference-box"><div class="rb-label">${icon('book')}参考答案</div><div class="reference-body">${esc(q.reference || '（未提供参考答案）')}</div></div>`}
-        ${q.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>` : ''}
-        ${q.knowledge && q.knowledge.length ? `<div class="know-row">知识点：${q.knowledge.map((k) => `<span class="chip">${esc(k)}</span>`).join('')}</div>` : ''}
-      </div>`;
+      if (isComposite(q)) {
+        detail = `<div class="wrong-detail">
+          ${compositeSubsStaticHtml(q, null, { showUser: false })}
+          ${q.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>` : ''}
+          ${q.knowledge && q.knowledge.length ? `<div class="know-row">知识点：${q.knowledge.map((k) => `<span class="chip">${esc(k)}</span>`).join('')}</div>` : ''}
+        </div>`;
+      } else {
+        detail = `<div class="wrong-detail">
+          ${staticOptionsHtml(q, null, false)}
+          ${q.objectiveType
+            ? `<div class="wd-answer-row"><span>正确答案：<span class="good">${esc(correctAnswerText(q))}</span></span>${q.objectiveType === 'fill' ? '' : `<span class="muted">${esc(typeDesc(q.type))}</span>`}</div>`
+            : `<div class="reference-box"><div class="rb-label">${icon('book')}参考答案</div><div class="reference-body">${esc(q.reference || '（未提供参考答案）')}</div></div>`}
+          ${q.analysis ? `<div class="analysis-box"><div class="ab-label">${icon('lightbulb')}答案解析</div><div class="analysis-body">${esc(q.analysis)}</div></div>` : ''}
+          ${q.knowledge && q.knowledge.length ? `<div class="know-row">知识点：${q.knowledge.map((k) => `<span class="chip">${esc(k)}</span>`).join('')}</div>` : ''}
+        </div>`;
+      }
     }
     return `<div class="card wrong-card">
       <div class="wrong-head">
         ${typeBadge(q.type)}
+        ${isComposite(q) ? `<span class="badge badge-soft">${q.subQuestions.length} 个子题</span>` : ''}
         <span class="badge badge-soft">来源：${esc(SOURCE_LABEL[e.source] || '手动添加')}</span>
         ${e.wrongCount > 1 ? `<span class="wrong-times">累计答错 ${e.wrongCount} 次</span>` : ''}
         <span class="wrong-date">${fmtDate(e.addedAt)} 收录</span>
         <div class="wrong-actions">
           <button type="button" class="btn btn-ghost btn-sm" data-action="wrong-toggle-expand" data-id="${e.id}">${expanded ? '收起' : '展开详情'}${icon(expanded ? 'chevronDown' : 'chevronRight')}</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="wrong-edit" data-id="${e.id}">${icon('edit')}编辑</button>
+          ${isComposite(q) ? '' : `<button type="button" class="btn btn-ghost btn-sm" data-action="wrong-edit" data-id="${e.id}">${icon('edit')}编辑</button>`}
           <button type="button" class="btn btn-ghost btn-sm" data-action="wrong-delete" data-id="${e.id}" style="color:var(--red)">${icon('trash')}删除</button>
         </div>
       </div>
@@ -2137,7 +2428,8 @@
       const q = e.question;
       if (type !== 'all' && q.type !== type) return false;
       if (!term) return true;
-      return [q.stem, e.note, q.reference, q.analysis, q.type].some((x) => String(x || '').toLowerCase().includes(term));
+      const subText = isComposite(q) ? q.subQuestions.map((s) => `${s.stem} ${s.reference} ${s.analysis}`).join(' ') : '';
+      return [q.stem, e.note, q.reference, q.analysis, q.type, subText].some((x) => String(x || '').toLowerCase().includes(term));
     });
     const countEl = $('#wrong-count');
     if (countEl) countEl.textContent = (term || type !== 'all') ? `显示 ${filtered.length} / ${all.length} 道` : `共 ${all.length} 道`;
@@ -2568,7 +2860,7 @@
 
       // study
       case 'study-exit': await go('bank'); break;
-      case 'study-option': onStudyOption(data.orig); break;
+      case 'study-option': onStudyOption(data.orig, data.sub === undefined ? null : Number(data.sub)); break;
       case 'study-confirm': await studyConfirm(); break;
       case 'study-prev': {
         const ctx = studyContext();
@@ -2604,7 +2896,7 @@
 
       // exam taking
       case 'exam-exit': await flushExamSaves(); await go('bank'); toast('考试进度已保存', 'success'); break;
-      case 'exam-option': selectExamOption(data.key); break;
+      case 'exam-option': selectExamOption(data.key, data.sub === undefined ? null : Number(data.sub)); break;
       case 'exam-prev': if (App.examIndex > 0) goExamIndex(App.examIndex - 1); break;
       case 'exam-next': goExamIndex(App.examIndex + 1); break;
       case 'exam-jump': goExamIndex(Number(data.index) || 0); break;
@@ -2681,14 +2973,30 @@
         const ctx = studyContext();
         if (ctx && !ctx.ans) {
           const input = getStudyInput(ctx.q);
-          input.fill[Number(el.dataset.idx) || 0] = el.value;
+          const di = Number(el.dataset.idx) || 0;
+          if (el.dataset.sub !== undefined && isComposite(ctx.q)) {
+            const si = Number(el.dataset.sub);
+            if (!input.subs[si]) input.subs[si] = blankStudyInput(ctx.q.subQuestions[si]);
+            input.subs[si].fill[di] = el.value;
+          } else {
+            input.fill[di] = el.value;
+          }
           updateStudyConfirmState();
         }
         break;
       }
       case 'study-text': {
         const ctx = studyContext();
-        if (ctx && !ctx.ans) getStudyInput(ctx.q).text = el.value;
+        if (ctx && !ctx.ans) {
+          const input = getStudyInput(ctx.q);
+          if (el.dataset.sub !== undefined && isComposite(ctx.q)) {
+            const si = Number(el.dataset.sub);
+            if (!input.subs[si]) input.subs[si] = blankStudyInput(ctx.q.subQuestions[si]);
+            input.subs[si].text = el.value;
+          } else {
+            input.text = el.value;
+          }
+        }
         break;
       }
       case 'exam-fill': onExamFillInput(el); break;
