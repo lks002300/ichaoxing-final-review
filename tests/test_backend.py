@@ -167,23 +167,95 @@ class ParserTests(unittest.TestCase):
         r = parse_html(html)
         self.assertEqual(r["warnings"], [])
         qs = r["questions"]
-        self.assertEqual(len(qs), 2)
-        fill, essay = qs
+        self.assertEqual(len(qs), 1)
+        q = qs[0]
+        self.assertEqual(q["id"], "900")
+        self.assertEqual(q["type"], "阅读理解")
+        self.assertEqual(q["kind"], "composite")
+        self.assertEqual(q["score"], 15.0)
+        self.assertEqual(q["stem"], "项目背景：共享材料。\n\n（1）背景中的空____。")
+        subs = q["subQuestions"]
+        self.assertEqual(len(subs), 2)
+        fill, essay = subs
         self.assertEqual(fill["id"], "900-1")
         self.assertEqual(fill["type"], "填空题")
         self.assertEqual(fill["objectiveType"], "fill")
         self.assertEqual(fill["score"], 5.0)
         self.assertEqual(fill["answer"], ["python manage.py runserver", "python manage.py createsuperuser"])
-        self.assertTrue(fill["stem"].startswith("项目背景：共享材料。"))
         self.assertTrue(fill["stem"].endswith("（2）创建管理员应使用命令____。"))
         self.assertNotIn("正确答案", fill["stem"])
+        self.assertNotIn("项目背景", fill["stem"])
         self.assertEqual(essay["id"], "900-2")
         self.assertEqual(essay["type"], "简答题")
         self.assertEqual(essay["objectiveType"], None)
         self.assertEqual(essay["reference"], "不能明文存储。\n\n应使用哈希加盐。")
-        self.assertTrue(essay["stem"].startswith("项目背景：共享材料。"))
         self.assertTrue(essay["stem"].endswith("请简述加密存储的原因。"))
         self.assertNotIn("不能明文存储", essay["stem"])
+
+    def test_composite_service_flow(self):
+        html = """
+        <html><body>
+        <div class="questionLi" data="901">
+          <h3 class="mark_name">1. <span class="colorShallow">(阅读理解, 15.0 分)</span>
+            <span class="qtContent"><p>共享材料____。</p></span>
+          </h3>
+          <div class="mark_item">
+            <h3 class="mark_name">(1) <span class="colorShallow">(填空题 5分)</span></h3>
+            <p>命令一____；命令二____。</p>
+            <div class="mark_answer"><dl class="mark_fill colorGreen"><dt>正确答案：</dt>
+              <dd>(1) <p>alpha</p></dd><dd>(2) <p>beta</p></dd>
+            </dl></div>
+          </div>
+          <div class="mark_item">
+            <h3 class="mark_name">(2) <span class="colorShallow">(简答题 5分)</span></h3>
+            <p>简述理由。</p>
+            <div class="mark_answer"><dl class="mark_fill colorGreen"><dt>正确答案：</dt><dd><p>理由内容。</p></dd></dl></div>
+          </div>
+        </div>
+        </body></html>
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            zp = Path(tmp) / "comp.zip"
+            with zipfile.ZipFile(zp, "w") as zf:
+                zf.writestr("查看详情.html", html)
+            svc = make_service(tmp)
+            imp = svc.import_bank("综合", zp)
+            self.assertEqual(imp["typeCounts"], [{"type": "阅读理解", "count": 1}])
+            self.assertEqual(imp["warnings"], [])
+            bid = imp["bank_id"]
+            qid = svc.state["banks"][0]["questions"][0]["id"]
+
+            svc.start_study(bid, False, False)
+            with self.assertRaises(AppError):
+                svc.study_submit_answer(bid, qid, [["", ""], ""])
+            res = svc.study_submit_answer(bid, qid, [["alpha", "beta"], "我的思路"])
+            self.assertEqual(res["answer"]["status"], "correct")
+            self.assertFalse(res["wrongAdded"])
+            self.assertEqual([s["status"] for s in res["answer"]["subResults"]], ["correct", "ungraded"])
+            svc.finish_study(bid)
+
+            svc.start_study(bid, False, False)
+            res = svc.study_submit_answer(bid, qid, [["alpha", "wrong"], ""])
+            self.assertEqual(res["answer"]["status"], "wrong")
+            self.assertTrue(res["wrongAdded"])
+            svc.finish_study(bid)
+            entries = svc.state["wrongBooks"][bid]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(len(entries[0]["question"]["subQuestions"]), 2)
+
+            wp = svc.start_wrong_practice(bid, False, False)
+            self.assertEqual(wp["session"]["order"], [qid])
+            res = svc.wrong_practice_submit_answer(bid, qid, [["alpha", "beta"], "x"])
+            self.assertEqual(res["answer"]["status"], "correct")
+            svc.finish_wrong_practice(bid)
+
+            exam = svc.create_exam([bid], {"阅读理解": 1})["exam"]
+            key = exam["items"][0]["key"]
+            svc.save_exam_answer(key, [["alpha", "beta"], ""])
+            result = svc.submit_exam()["result"]
+            self.assertEqual(result["objectiveTotal"], 1)
+            self.assertEqual(result["correct"], 1)
+            self.assertEqual(result["wrong"], 0)
 
     def test_missing_type_inferred(self):
         html = "<html><body>" + q_block("", "多选题无类型", ["A. 甲", "B. 乙", "C. 丙"], "AB", "x1") + "</body></html>"

@@ -792,3 +792,59 @@ h1, h2, h3, h4, p { margin: 0; }
   .result-hero { gap: 22px; padding: 22px; }
   .empty-steps { grid-template-columns: 1fr; }
 }
+
+/* composite (阅读理解/综合题) */
+.sub-list { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; }
+.sub-q { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: #fafbfe; }
+.sub-q-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.sub-no { font-weight: 800; color: var(--ink); }
+.sub-q-stem { font-size: 15px; line-height: 1.75; color: var(--ink); white-space: pre-wrap; word-break: break-word; user-select: text; }
+.sub-q .opt-list, .sub-q .fill-list { margin-top: 12px; }
+.sub-q .reference-box { margin-top: 10px; }
+.sub-textarea { min-height: 84px; margin-top: 10px; }
+.sub-answer-line { margin-top: 8px; font-size: 13.5px; color: var(--ink-2); }
+.sub-q .badge { margin-left: 2px; }
+.wrong-detail .sub-list { margin-top: 0; }
+.wrong-detail .sub-q { background: #fff; }
+
+/* HTML-rich stems */
+.stem-html { white-space: normal; word-break: break-word; user-select: text; }
+.stem-html p { margin: 0 0 4px; }
+.stem-html p:empty { display: none; }
+.stem-html br { line-height: 1.2; }
+.stem-html ul, .stem-html ol { margin: 2px 0 4px; padding-left: 20px; }
+.stem-html table { border-collapse: collapse; }
+.stem-html td, .stem-html th { border: 1px solid var(--line); padding: 3px 6px; }
+.q-stem .stem-html { font-size: 16px; font-weight: 600; line-height: 1.7; }
+.q-stem .stem-html p { margin: 0 0 5px; }
+
+/* composite layout: pinned reading-material sidebar + compact sub-questions */
+.question-card.composite-card { padding: 18px 20px 16px; }
+.composite-layout { display: flex; gap: 14px; align-items: flex-start; margin-top: 4px; }
+.material-pane {
+  position: sticky; top: 0; align-self: flex-start;
+  flex: 0 0 40%; max-width: 40%;
+  max-height: calc(100vh - 230px); overflow-y: auto;
+  background: #f7f9fd; border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 12px; user-select: text;
+}
+.material-title { font-size: 11.5px; font-weight: 800; color: var(--muted); letter-spacing: .06em; margin-bottom: 4px; }
+.material-body .stem-html { font-size: 13px; line-height: 1.6; color: var(--ink); }
+.material-body .stem-html p { margin: 0 0 2px; }
+.material-body .stem-html p:empty { display: none; }
+.sub-pane { flex: 1 1 0; min-width: 0; }
+.sub-pane .sub-list { margin-top: 0; gap: 10px; }
+.composite-card .sub-q { padding: 10px 12px; border-radius: 10px; }
+.composite-card .sub-q-head { margin-bottom: 5px; gap: 6px; }
+.composite-card .sub-q-stem { font-size: 14px; line-height: 1.6; }
+.sub-q-stem .stem-html p { margin: 0 0 3px; }
+.sub-q-stem .stem-html p:empty { display: none; }
+.composite-card .sub-q .opt-list, .composite-card .sub-q .fill-list { margin-top: 8px; gap: 7px; }
+.composite-card .sub-q .opt-row { padding: 8px 11px; }
+.composite-card .sub-q textarea.sub-textarea { min-height: 62px; margin-top: 8px; }
+.composite-card .subj-hint { margin-top: 5px; }
+.composite-card .card-actions { margin-top: 14px; padding-top: 12px; }
+@media (max-width: 1080px) {
+  .composite-layout { flex-direction: column; }
+  .material-pane { position: static; flex-basis: auto; max-width: none; width: 100%; max-height: none; }
+}
