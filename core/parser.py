@@ -14,6 +14,7 @@ _BLOCK_TAGS = {
     "h1", "h2", "h3", "h4", "h5", "h6", "dl", "dt", "dd", "section",
 }
 _TYPE_SCORE_RE = re.compile(r"[(（]\s*([^,，()（）]+?)\s*[,，]\s*([\d.]+)\s*分\s*[)）]")
+_SUB_TYPE_SCORE_RE = re.compile(r"[(（]\s*([^,，()（）]+?)\s+([\d.]+)\s*分\s*[)）]")
 _OPTION_PREFIX_RE = re.compile(r"^\s*([A-Za-z])\s*[\.、．\)）:：]\s*")
 _OPTION_PREFIX_SPACE_RE = re.compile(r"^\s*([A-Za-z])\s+(?=\S)")
 _FILL_MARK_RE = re.compile(r"^\s*[(（]\s*1\s*[)）]")
@@ -161,7 +162,53 @@ def _parse_choice_answer(raw: str, objective_type: str, option_keys: list[str], 
     return None
 
 
-def _extract_question(node, seen_ids: set[str], index: int) -> tuple[dict | None, list[str]]:
+def _extract_options(node) -> list[dict]:
+    option_els = node.xpath(f".//ul[{_cls('qtDetail')}]/li")
+    if not option_els:
+        option_els = node.xpath(f".//ul[{_cls('mark_letter')}]/li")
+    options: list[dict] = []
+    for li in option_els:
+        text = _one_line(extract_text(li))
+        if not text:
+            continue
+        m = _OPTION_PREFIX_RE.match(text) or _OPTION_PREFIX_SPACE_RE.match(text)
+        if m and len(text) > m.end():
+            text = text[m.end():].strip()
+        if text:
+            options.append({"key": _LETTERS[len(options)], "text": text})
+    return options
+
+
+def _extract_raw_answer(node) -> str:
+    answer_els = node.xpath(f".//*[{_cls('rightAnswerContent')}]")
+    if answer_els:
+        return "\n".join(t for t in (extract_text(el) for el in answer_els) if t)
+    # Newer pages omit rightAnswerContent and put the answer in <dl class="... colorGreen"><dd>…</dd></dl>.
+    parts: list[str] = []
+    for dd in node.xpath(f".//dl[{_cls('colorGreen')}]/dd"):
+        t = extract_text(dd)
+        if t:
+            parts.append(t)
+    return "\n".join(parts)
+
+
+def _node_qid(node, index: int) -> str:
+    qid = (node.get("data") or "").strip()
+    if not qid:
+        node_id = node.get("id") or ""
+        qid = node_id[len("question"):] if node_id.startswith("question") else f"q{index}"
+    return qid
+
+
+def _extract_question(
+    node,
+    seen_ids: set[str],
+    index: int,
+    *,
+    material: str = "",
+    sub_question: bool = False,
+    qid_base: str | None = None,
+) -> tuple[dict | None, list[str]]:
     warnings: list[str] = []
     h3 = node.xpath(f".//h3[{_cls('mark_name')}]")
     h3 = h3[0] if h3 else None
@@ -170,7 +217,11 @@ def _extract_question(node, seen_ids: set[str], index: int) -> tuple[dict | None
     if h3 is not None:
         shallow = h3.xpath(f".//span[{_cls('colorShallow')}]")
         meta_text = _one_line(extract_text(shallow[0])) if shallow else _one_line(extract_text(h3))
-        m = _TYPE_SCORE_RE.search(meta_text) or _TYPE_SCORE_RE.search(_one_line(extract_text(h3)))
+        m = (
+            _TYPE_SCORE_RE.search(meta_text)
+            or _TYPE_SCORE_RE.search(_one_line(extract_text(h3)))
+            or _SUB_TYPE_SCORE_RE.search(meta_text)
+        )
         if m:
             raw_label = m.group(1).strip()
             try:
@@ -182,6 +233,13 @@ def _extract_question(node, seen_ids: set[str], index: int) -> tuple[dict | None
     stem_el = node.xpath(f".//span[{_cls('qtContent')}]")
     if stem_el:
         stem = extract_text(stem_el[0])
+    elif sub_question:
+        clone = lxml.html.fromstring(lxml.html.tostring(node, encoding="unicode"))
+        for el in clone.xpath(f".//*[{_cls('mark_answer')}]"):
+            el.drop_tree()
+        for el in clone.xpath(f".//h3[{_cls('mark_name')}]"):
+            el.drop_tree()
+        stem = extract_text(clone)
     elif h3 is not None:
         clone = lxml.html.fromstring(lxml.html.tostring(h3, encoding="unicode"))
         for sh in clone.xpath(f".//span[{_cls('colorShallow')}]"):
@@ -189,27 +247,15 @@ def _extract_question(node, seen_ids: set[str], index: int) -> tuple[dict | None
         stem = re.sub(r"^\s*\d+\s*[\.、．]?\s*", "", extract_text(clone))
     else:
         stem = ""
+    if material:
+        stem = f"{material}\n\n{stem}" if stem else material
     if not stem:
         warnings.append(f"第 {index} 题缺少题干，已跳过")
         return None, warnings
 
-    option_els = node.xpath(f".//ul[{_cls('qtDetail')}]/li")
-    if not option_els:
-        option_els = node.xpath(f".//ul[{_cls('mark_letter')}]/li")
-    options: list[dict] = []
-    for i, li in enumerate(option_els):
-        text = _one_line(extract_text(li))
-        if not text:
-            continue
-        m = _OPTION_PREFIX_RE.match(text) or _OPTION_PREFIX_SPACE_RE.match(text)
-        if m and len(text) > m.end():
-            text = text[m.end():].strip()
-        if text:
-            options.append({"key": _LETTERS[len(options)], "text": text})
+    options = _extract_options(node)
     option_texts = [o["text"] for o in options]
-
-    answer_els = node.xpath(f".//*[{_cls('rightAnswerContent')}]")
-    raw_answer = "\n".join(t for t in (extract_text(el) for el in answer_els) if t)
+    raw_answer = _extract_raw_answer(node)
 
     if not type_label or type_label == "其他题":
         type_label, objective_type = _infer_type(stem, option_texts, raw_answer)
@@ -263,10 +309,7 @@ def _extract_question(node, seen_ids: set[str], index: int) -> tuple[dict | None
         answer = []
         reference = raw_answer.strip() or "（原页面未提供参考答案）"
 
-    qid = (node.get("data") or "").strip()
-    if not qid:
-        node_id = node.get("id") or ""
-        qid = node_id[len("question"):] if node_id.startswith("question") else f"q{index}"
+    qid = qid_base if qid_base is not None else _node_qid(node, index)
     base_qid, n = qid, 1
     while qid in seen_ids:
         n += 1
@@ -303,6 +346,26 @@ def parse_html(text: str | bytes) -> dict:
     warnings: list[str] = []
     seen_ids: set[str] = set()
     for node in nodes:
+        items = node.xpath(f".//div[{_cls('mark_item')}][.//h3[{_cls('mark_name')}]]")
+        if items:
+            # Composite (阅读理解/综合题): shared material + several sub-questions.
+            stem_el = node.xpath(f".//span[{_cls('qtContent')}]")
+            material = extract_text(stem_el[0]) if stem_el else ""
+            base_qid = _node_qid(node, len(questions) + 1)
+            for sub_no, item in enumerate(items, 1):
+                index = len(questions) + 1
+                question, warns = _extract_question(
+                    item,
+                    seen_ids,
+                    index,
+                    material=material,
+                    sub_question=True,
+                    qid_base=f"{base_qid}-{sub_no}",
+                )
+                warnings.extend(warns)
+                if question is not None:
+                    questions.append(question)
+            continue
         index = len(questions) + 1
         question, warns = _extract_question(node, seen_ids, index)
         warnings.extend(warns)
